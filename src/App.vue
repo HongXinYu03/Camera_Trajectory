@@ -1,24 +1,42 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import CanvasStage from './components/CanvasStage.vue'
 import Toolbar from './components/Toolbar.vue'
 import TopBar from './components/TopBar.vue'
+import { fitBezier } from './domain/bezier'
+import { inferStroke } from './domain/infer'
 import { smoothStroke } from './domain/smooth'
-import type { Point2D } from './domain/types'
+import type { MotionSegment, Point2D } from './domain/types'
 
 const imageUrl = ref<string | null>(null)
+const imageFile = ref<Blob | null>(null)
 const stroke = ref<Point2D[] | null>(null)
+const spans = ref<Point2D[][] | null>(null)
+const segments = ref<MotionSegment[] | null>(null)
+const loading = ref(false)
+const error = ref<string | null>(null)
 const zoom = ref(1)
 const fileEl = ref<HTMLInputElement | null>(null)
 
+let requestId = 0
+let pending: AbortController | null = null
+
 function clearStroke() {
+  requestId += 1
+  pending?.abort()
+  pending = null
   stroke.value = null
+  spans.value = null
+  segments.value = null
+  loading.value = false
+  error.value = null
 }
 
 function useFile(file: File) {
   if (!file.type.startsWith('image/')) return
   if (imageUrl.value) URL.revokeObjectURL(imageUrl.value)
   imageUrl.value = URL.createObjectURL(file)
+  imageFile.value = file
   clearStroke()
 }
 
@@ -28,9 +46,33 @@ function onFileChange(event: Event) {
   if (fileEl.value) fileEl.value.value = ''
 }
 
-function onCommit(points: Point2D[]) {
-  const smoothed = smoothStroke(points)
-  stroke.value = smoothed.length >= 2 ? smoothed : null
+async function onCommit(points: Point2D[]) {
+  const fitted = fitBezier(smoothStroke(points))
+  stroke.value = fitted.curve.length >= 2 ? fitted.curve : null
+  spans.value = fitted.spans
+  segments.value = null
+  error.value = null
+  pending?.abort()
+  if (!stroke.value || !imageFile.value) {
+    loading.value = false
+    return
+  }
+  const current = ++requestId
+  const controller = new AbortController()
+  pending = controller
+  const timeout = window.setTimeout(() => controller.abort(), 120_000)
+  loading.value = true
+  try {
+    const next = await inferStroke(imageFile.value, fitted.knots, fitted.curve, controller.signal)
+    if (current !== requestId) return
+    segments.value = next
+  } catch (caught) {
+    if (current !== requestId) return
+    error.value = controller.signal.aborted ? 'Inference timed out' : caught instanceof Error ? caught.message : 'Could not reach Qwen'
+  } finally {
+    window.clearTimeout(timeout)
+    if (current === requestId) loading.value = false
+  }
 }
 
 onBeforeUnmount(() => {
@@ -45,6 +87,10 @@ onBeforeUnmount(() => {
     <CanvasStage
       :image-url="imageUrl"
       :stroke="stroke"
+      :spans="spans"
+      :segments="segments"
+      :loading="loading"
+      :error="error"
       @request-import="fileEl?.click()"
       @import-file="useFile"
       @commit="onCommit"

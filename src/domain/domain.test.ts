@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { readSegments } from './infer'
+import { fitBezier } from './bezier'
 import { clampPoint, dist, smoothStroke } from './smooth'
 import type { Point2D } from './types'
 
@@ -47,5 +49,39 @@ describe('smooth stroke', () => {
     expect(nearest).toBeLessThan(0.04)
     expect(smoothed[0].x).toBeCloseTo(0.1, 2)
     expect(smoothed[smoothed.length - 1].y).toBeCloseTo(0.85, 2)
+  })
+
+  it('fits a smooth bezier through the stroke instead of a jagged polyline', () => {
+    const dense = Array.from({ length: 81 }, (_, index) => ({
+      x: index / 80,
+      y: 0.5 + 0.15 * Math.sin((index / 80) * Math.PI * 2),
+    }))
+    const fitted = fitBezier(dense)
+    expect(fitted.spans.length).toBe(fitted.knots.length - 1)
+    expect(fitted.curve.length).toBeGreaterThan(fitted.knots.length * 4)
+    expect(fitted.knots[0].x).toBeCloseTo(0, 2)
+    expect(fitted.knots[fitted.knots.length - 1].x).toBeCloseTo(1, 2)
+    let worst = 0
+    for (const point of dense) {
+      const nearest = Math.min(...fitted.curve.map((sample) => dist(point, sample)))
+      worst = Math.max(worst, nearest)
+    }
+    expect(worst).toBeLessThan(0.02)
+  })
+
+  it('reads Qwen segments that cover the stroke and rejects a broken reply', () => {
+    const segments = readSegments(
+      {
+        segments: [
+          { startIndex: 0, endIndex: 2, position: 'Path Follow', orientation: 'Forward' },
+          { startIndex: 2, endIndex: 4, position: 'Orbit', orientation: 'Aim', targetAnchor: { x: 0.4, y: 0.5 } },
+        ],
+      },
+      5,
+    )
+    expect(segments.map((segment) => segment.position)).toEqual(['Path Follow', 'Orbit'])
+    expect(() => readSegments({ segments: [{ startIndex: 0, endIndex: 1, position: 'Truck', orientation: 'Forward' }] }, 4)).toThrow(
+      /orientation/,
+    )
   })
 })

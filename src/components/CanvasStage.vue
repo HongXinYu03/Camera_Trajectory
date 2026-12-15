@@ -2,11 +2,17 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ImagePlus } from 'lucide-vue-next'
 import { clampPoint, dist } from '../domain/smooth'
-import type { Point2D } from '../domain/types'
+import type { MotionSegment, Point2D } from '../domain/types'
+
+const segmentColors = ['#3B6E8C', '#B86A45', '#3E7C6F', '#7B5B8C', '#A3843A', '#4E6E8C']
 
 const props = defineProps<{
   imageUrl: string | null
   stroke: Point2D[] | null
+  spans: Point2D[][] | null
+  segments: MotionSegment[] | null
+  loading: boolean
+  error: string | null
 }>()
 
 const emit = defineEmits<{
@@ -165,6 +171,26 @@ function toPath(points: Point2D[]) {
     .map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x * natW.value} ${point.y * natH.value}`)
     .join(' ')
 }
+
+function segmentPoints(segment: MotionSegment): Point2D[] {
+  const points: Point2D[] = []
+  for (let index = segment.startIndex; index < segment.endIndex; index++) {
+    const span = props.spans?.[index]
+    if (!span?.length) continue
+    if (points.length === 0) points.push(...span)
+    else points.push(...span.slice(1))
+  }
+  return points
+}
+
+function segmentPath(segment: MotionSegment) {
+  return toPath(segmentPoints(segment))
+}
+
+function segmentMid(segment: MotionSegment) {
+  const points = segmentPoints(segment)
+  return points[Math.floor(points.length / 2)]
+}
 </script>
 
 <template>
@@ -190,15 +216,50 @@ function toPath(points: Point2D[]) {
     >
       <img :src="imageUrl" alt="" draggable="false" />
       <svg v-if="natW && visible" :viewBox="`0 0 ${natW} ${natH}`">
+        <template v-if="!drawing && segments && stroke">
+          <template v-for="(segment, index) in segments" :key="index">
+            <path
+              :d="segmentPath(segment)"
+              fill="none"
+              :stroke="segmentColors[index % segmentColors.length]"
+              :stroke-width="strokeWidth"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <line
+              v-if="segment.orientation === 'Aim' && segment.targetAnchor && segmentMid(segment)"
+              :x1="segmentMid(segment)!.x * natW"
+              :y1="segmentMid(segment)!.y * natH"
+              :x2="segment.targetAnchor.x * natW"
+              :y2="segment.targetAnchor.y * natH"
+              :stroke="segmentColors[index % segmentColors.length]"
+              :stroke-width="strokeWidth * 0.55"
+              stroke-dasharray="4 4"
+            />
+            <text
+              v-if="segmentMid(segment)"
+              :x="segmentMid(segment)!.x * natW"
+              :y="segmentMid(segment)!.y * natH - strokeWidth * 3"
+              text-anchor="middle"
+              :fill="segmentColors[index % segmentColors.length]"
+              :font-size="strokeWidth * 2.4"
+            >
+              {{ segment.position }}
+            </text>
+          </template>
+        </template>
         <path
+          v-else
           :d="toPath(visible)"
           fill="none"
-          stroke="#3B6E8C"
+          stroke="#E23B3B"
           :stroke-width="strokeWidth"
           stroke-linecap="round"
           stroke-linejoin="round"
+          :stroke-dasharray="loading ? `${strokeWidth * 3} ${strokeWidth * 2}` : undefined"
         />
       </svg>
     </div>
+    <p v-if="loading || error" class="status" :class="{ fail: !!error }">{{ error ?? 'Asking Qwen…' }}</p>
   </div>
 </template>
