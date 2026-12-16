@@ -15,6 +15,7 @@ const spans = ref<Point2D[][] | null>(null)
 const segments = ref<MotionSegment[] | null>(null)
 const loading = ref(false)
 const error = ref<string | null>(null)
+const clearing = ref(false)
 const zoom = ref(1)
 const fileEl = ref<HTMLInputElement | null>(null)
 
@@ -22,14 +23,29 @@ let requestId = 0
 let pending: AbortController | null = null
 
 function clearStroke() {
-  requestId += 1
-  pending?.abort()
-  pending = null
-  stroke.value = null
-  spans.value = null
-  segments.value = null
-  loading.value = false
-  error.value = null
+  if (!stroke.value || clearing.value) {
+    requestId += 1
+    pending?.abort()
+    pending = null
+    stroke.value = null
+    spans.value = null
+    segments.value = null
+    loading.value = false
+    error.value = null
+    return
+  }
+  clearing.value = true
+  window.setTimeout(() => {
+    requestId += 1
+    pending?.abort()
+    pending = null
+    stroke.value = null
+    spans.value = null
+    segments.value = null
+    loading.value = false
+    error.value = null
+    clearing.value = false
+  }, 160)
 }
 
 function useFile(file: File) {
@@ -91,6 +107,7 @@ onBeforeUnmount(() => {
       :segments="segments"
       :loading="loading"
       :error="error"
+      :clearing="clearing"
       @request-import="fileEl?.click()"
       @import-file="useFile"
       @commit="onCommit"

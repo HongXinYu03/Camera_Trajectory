@@ -13,7 +13,35 @@ const props = defineProps<{
   segments: MotionSegment[] | null
   loading: boolean
   error: string | null
+  clearing: boolean
 }>()
+
+const barMode = ref<'off' | 'run' | 'done' | 'retract'>('off')
+let barTimer = 0
+
+watch(
+  () => [props.loading, props.error] as const,
+  ([loading, error]) => {
+    window.clearTimeout(barTimer)
+    if (loading) {
+      barMode.value = 'run'
+      return
+    }
+    if (error) {
+      barMode.value = 'retract'
+      barTimer = window.setTimeout(() => {
+        if (!props.loading) barMode.value = 'off'
+      }, 160)
+      return
+    }
+    if (barMode.value === 'run' || barMode.value === 'done') {
+      barMode.value = 'done'
+      barTimer = window.setTimeout(() => {
+        if (!props.loading && !props.error) barMode.value = 'off'
+      }, 380)
+    }
+  },
+)
 
 const emit = defineEmits<{
   requestImport: []
@@ -204,19 +232,22 @@ function segmentMid(segment: MotionSegment) {
     @dragover.prevent
     @drop.prevent="onDrop"
   >
-    <button v-if="!imageUrl" type="button" class="empty" @click="emit('requestImport')">
-      <ImagePlus :size="36" :stroke-width="1.5" />
-      <span>Import an image</span>
-    </button>
+    <Transition name="empty">
+      <button v-if="!imageUrl" type="button" class="empty" @click="emit('requestImport')">
+        <ImagePlus :size="36" :stroke-width="1.5" />
+        <span>Import an image</span>
+      </button>
+    </Transition>
     <div
-      v-else-if="frame"
+      v-if="imageUrl && frame"
       ref="frameEl"
       class="frame"
       :style="{ left: `${frame.left}px`, top: `${frame.top}px`, width: `${frame.width}px`, height: `${frame.height}px` }"
     >
       <img :src="imageUrl" alt="" draggable="false" />
-      <svg v-if="natW && visible" :viewBox="`0 0 ${natW} ${natH}`">
+      <svg v-if="natW && visible" :class="{ leaving: clearing }" :viewBox="`0 0 ${natW} ${natH}`">
         <template v-if="!drawing && segments && stroke">
+          <g class="stroke-color" :class="{ on: true }">
           <template v-for="(segment, index) in segments" :key="index">
             <path
               :d="segmentPath(segment)"
@@ -247,19 +278,29 @@ function segmentMid(segment: MotionSegment) {
               {{ segment.position }}
             </text>
           </template>
+          </g>
         </template>
         <path
-          v-else
+          v-if="visible"
+          class="stroke-red"
+          :class="{ dim: !drawing && !!segments, breathe: loading && !segments }"
           :d="toPath(visible)"
           fill="none"
           stroke="#E23B3B"
           :stroke-width="strokeWidth"
           stroke-linecap="round"
           stroke-linejoin="round"
-          :stroke-dasharray="loading ? `${strokeWidth * 3} ${strokeWidth * 2}` : undefined"
         />
       </svg>
     </div>
-    <p v-if="loading || error" class="status" :class="{ fail: !!error }">{{ error ?? 'Asking Qwen…' }}</p>
+    <div class="status-anchor">
+      <Transition name="status">
+        <div v-if="barMode !== 'off'" key="bar" class="infer-track" :class="barMode">
+          <span v-if="barMode === 'run'" class="infer-glide" />
+          <span v-else class="infer-fill" />
+        </div>
+        <p v-else-if="error" key="error" class="status fail">{{ error }}</p>
+      </Transition>
+    </div>
   </div>
 </template>

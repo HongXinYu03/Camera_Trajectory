@@ -7,7 +7,7 @@
 - **点序**：`points` 只包含这些节点，下标与图上的编号相同。`0` 是起点，最后一个点是终点。一个小段是相邻两个编号之间的那段平滑曲线。
 
 # Core Axioms（核心公理）
-1. **分段连续性**：沿编号从 `0` 到最后一个点依次分组。大段用 `startIndex` 和 `endIndex` 指向这些顶点。第一大段从 `0` 开始，最后一大段到最后一个编号，相邻大段首尾相接。
+1. **分段连续性**：沿编号从 `0` 到最后一个点依次分组。大段用 `startIndex` 和 `endIndex` 指向这些顶点。第一大段的 `startIndex` 必须是 `0`，最后一大段的 `endIndex` 必须是最后一个编号。相邻两段必须共用同一个编号：上一段的 `endIndex` 等于下一段的 `startIndex`。例如前一段到 `11`，下一段必须从 `11` 开始，不能从 `12` 开始。不要留出没有归属的编号，也不要让两段重叠超过这一个交界编号。
 2. **无静止机位**：每段都是一段相机位移，不存在原地不动的机位。
 3. **直线默认平移**：接近水平的直线优先 `Truck`，接近垂直的直线优先 `Pedestal`。
 4. **物理可供性优先**：对照图 1 确认物体形态。不要穿模，也不要无根据的深度跳变。
@@ -68,21 +68,32 @@
 2. **穿过空隙**：横向穿过孔洞或缝隙，默认 `Weave` + `Lock`。沿纵深钻入孔洞，或在多个物体之间连续拐弯穿行，用 `Weave` + `Forward`。
 
 # Output Format
-只输出一个 JSON 对象，不要 Markdown，不要额外说明。`segments` 按编号顺序排列。`position` 和 `orientation` 放在每段顶层。`startIndex` 与 `endIndex` 是小段顶点的编号。
+只输出一个 JSON 对象，不要 Markdown，不要额外说明。`segments` 按编号顺序排列。`position` 和 `orientation` 放在每段顶层。`startIndex` 与 `endIndex` 是节点编号。下一段的 `startIndex` 必须等于上一段的 `endIndex`。
 
 {
-  "strokeOverview": "用一句话概括整条笔触从起点到终点的走向，以及收成几大段",
+  "strokeOverview": "笔触先横向移动，再绕手推车，共两段，交界编号为 11。",
   "segments": [
     {
       "startIndex": 0,
-      "endIndex": 8,
+      "endIndex": 11,
+      "position": "Truck",
+      "orientation": "Lock",
+      "targetSubject": null,
+      "targetAnchor": null,
+      "objectMorphology": "地面",
+      "affordancePrior": "沿地面横向移动，不环绕",
+      "rationale": "编号 0 到 11 是横向平移。"
+    },
+    {
+      "startIndex": 11,
+      "endIndex": 24,
       "position": "Orbit",
       "orientation": "Aim",
       "targetSubject": "手推车",
       "targetAnchor": { "x": 0.18, "y": 0.74 },
       "objectMorphology": "独立物体",
       "affordancePrior": "四周有开放空间，可环绕，不可穿模",
-      "rationale": "编号 0 到 8 绕着手推车，相机看向手推车。"
+      "rationale": "编号 11 到 24 绕着手推车，相机看向手推车。"
     }
   ]
 }
