@@ -7,9 +7,9 @@ import TopBar from './components/TopBar.vue'
 import { fitBezier } from './domain/bezier'
 import { compositePng } from './domain/composite'
 import DevPanel from './components/DevPanel.vue'
-import { inferStroke, type InferExchange } from './domain/infer'
+import { inferPure, inferStroke, type InferExchange } from './domain/infer'
 import { smoothStroke } from './domain/smooth'
-import type { Point2D, ToolMode } from './domain/types'
+import type { InferMode, Point2D, ToolMode } from './domain/types'
 
 interface Slide extends SlideAsset {
   file: Blob
@@ -26,6 +26,7 @@ const error = ref<string | null>(null)
 const clearing = ref(false)
 const zoom = ref(1)
 const tool = ref<ToolMode>('draw')
+const inferMode = ref<InferMode>('interactive')
 const fileEl = ref<HTMLInputElement | null>(null)
 const active = computed(() => slides.value.find((slide) => slide.id === activeId.value) ?? null)
 
@@ -209,7 +210,9 @@ async function exportPng(copy: boolean) {
 
 async function infer() {
   const slide = active.value
-  if (!slide?.stroke || !slide.knots || loading.value) return
+  const mode = inferMode.value
+  if (!slide?.stroke || loading.value) return
+  if (mode === 'interactive' && !slide.knots) return
   const current = ++requestId
   const slideId = slide.id
   const controller = new AbortController()
@@ -217,16 +220,26 @@ async function infer() {
   const timeout = window.setTimeout(() => controller.abort(), 120_000)
   loading.value = true
   error.value = null
-  slide.segments = null
+  if (mode === 'interactive') slide.segments = null
   try {
-    const result = await inferStroke(slide.file, slide.spans ?? [], slide.stroke, controller.signal)
-    if (current !== requestId) return
-    exchange.value = result.exchange
-    const target = slides.value.find((item) => item.id === slideId)
-    if (target) target.segments = result.segments
+    if (mode === 'pure') {
+      const result = await inferPure(slide.file, slide.stroke, controller.signal)
+      if (current !== requestId) return
+      exchange.value = result.exchange
+      devCollapsed.value = false
+    } else {
+      const result = await inferStroke(slide.file, slide.spans ?? [], slide.stroke, controller.signal)
+      if (current !== requestId) return
+      exchange.value = result.exchange
+      const target = slides.value.find((item) => item.id === slideId)
+      if (target) target.segments = result.segments
+    }
   } catch (caught) {
     if (current !== requestId) return
-    if (caught && typeof caught === 'object' && 'exchange' in caught) exchange.value = (caught as { exchange: InferExchange }).exchange
+    if (caught && typeof caught === 'object' && 'exchange' in caught) {
+      exchange.value = (caught as { exchange: InferExchange }).exchange
+      if (mode === 'pure') devCollapsed.value = false
+    }
     error.value = controller.signal.aborted ? 'Inference timed out' : caught instanceof Error ? caught.message : 'Could not reach Qwen'
   } finally {
     window.clearTimeout(timeout)
@@ -279,10 +292,12 @@ onBeforeUnmount(() => {
         />
         <Toolbar
           :tool="tool"
+          :infer-mode="inferMode"
           :can-clear="!!active?.stroke"
-          :can-infer="!!active?.stroke && !!active?.knots && !loading && !clearing"
+          :can-infer="!!active?.stroke && (inferMode === 'pure' || !!active?.knots) && !loading && !clearing"
           :can-export="!!active"
           @tool="tool = $event"
+          @infer-mode="inferMode = $event"
           @infer="infer"
           @export="exportPng(false)"
           @copy-image="exportPng(true)"

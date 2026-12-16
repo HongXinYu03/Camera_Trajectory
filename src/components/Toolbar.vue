@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { Clipboard, Download, Hand, PenTool, Send, Spline, Trash2 } from 'lucide-vue-next'
-import type { ToolMode } from '../domain/types'
+import type { InferMode, ToolMode } from '../domain/types'
 
-defineProps<{ tool: ToolMode; canClear: boolean; canInfer: boolean; canExport: boolean }>()
-const emit = defineEmits<{ tool: [tool: ToolMode]; clear: []; infer: []; export: []; copyImage: [] }>()
+defineProps<{ tool: ToolMode; inferMode: InferMode; canClear: boolean; canInfer: boolean; canExport: boolean }>()
+const emit = defineEmits<{ tool: [tool: ToolMode]; inferMode: [mode: InferMode]; clear: []; infer: []; export: []; copyImage: [] }>()
 </script>
 
 <template>
@@ -20,6 +20,16 @@ const emit = defineEmits<{ tool: [tool: ToolMode]; clear: []; infer: []; export:
       <Hand :size="16" :stroke-width="1.5" />
       Hand
     </button>
+    <span class="divider"></span>
+    <select
+      class="infer-mode"
+      aria-label="Inference mode"
+      :value="inferMode"
+      @change="emit('inferMode', ($event.target as HTMLSelectElement).value as InferMode)"
+    >
+      <option value="interactive">Interactive</option>
+      <option value="pure">Pure JSON</option>
+    </select>
     <button type="button" :disabled="!canInfer" @click="emit('infer')">
       <Send :size="16" :stroke-width="1.5" />
       Infer

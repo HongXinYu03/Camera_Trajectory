@@ -1,7 +1,9 @@
 import systemPrompt from '../../agent/prompts/Qwen_system_prompt.md?raw'
-import type { MotionSegment, OrientationType, Point2D, PositionType } from './types'
+import purePrompt from '../../agent/prompts/system_prompt_pureintent.md?raw'
+import type { InferMode, MotionSegment, OrientationType, Point2D, PositionType } from './types'
 
 export const INFER_URL = 'http://175.178.152.10:5503/v1/infer'
+export const PURE_INFER_URL = 'http://175.178.152.10:5503/v1/infer/pure'
 
 const POSITIONS = new Set<PositionType>(['Dolly', 'Truck', 'Pedestal', 'Orbit', 'Path Follow', 'Weave'])
 const ALLOWED: Record<PositionType, OrientationType[]> = {
@@ -85,6 +87,28 @@ async function canvasBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
   if (!blob) throw new Error('Could not draw the stroke overlay')
   return blob
+}
+
+export async function renderComposite(image: Blob, curve: Point2D[]): Promise<Blob> {
+  const bitmap = await createImageBitmap(image)
+  const width = bitmap.width
+  const height = bitmap.height
+  const composite = document.createElement('canvas')
+  composite.width = width
+  composite.height = height
+  const compositeCtx = composite.getContext('2d')
+  if (!compositeCtx) {
+    bitmap.close()
+    throw new Error('Could not draw the stroke overlay')
+  }
+  compositeCtx.drawImage(bitmap, 0, 0)
+  compositeCtx.strokeStyle = '#E23B3B'
+  compositeCtx.lineWidth = Math.max(width, height) * 0.006
+  compositeCtx.lineCap = 'round'
+  compositeCtx.lineJoin = 'round'
+  strokeLine(compositeCtx, curve, width, height)
+  bitmap.close()
+  return canvasBlob(composite)
 }
 
 export async function requestImages(image: Blob, curve: Point2D[], spans: Point2D[][]): Promise<{ composite: Blob; segmentMap: Blob }> {
@@ -210,10 +234,11 @@ function logImage(label: string, blob: Blob) {
 }
 
 export interface InferExchange {
+  mode: InferMode
   prompt: string
   composite: Blob
-  segmentMap: Blob
-  segments: { id: number }[]
+  segmentMap: Blob | null
+  segments: { id: number }[] | null
   response: unknown
 }
 
@@ -223,27 +248,10 @@ function withExchange(message: string, exchange: InferExchange) {
   return error
 }
 
-export async function inferStroke(image: Blob, spans: Point2D[][], curve: Point2D[], signal: AbortSignal): Promise<{ segments: MotionSegment[]; exchange: InferExchange }> {
-  const { composite, segmentMap } = await requestImages(image, curve, spans)
-  const prompt = systemPrompt.trim()
-  const pieces = spans.map((_, id) => ({ id }))
-  const exchange: InferExchange = { prompt, composite, segmentMap, segments: pieces, response: null }
-  const body = new FormData()
-  body.append('image', image, 'image.png')
-  body.append('composite', composite, 'composite.png')
-  body.append('segmentMap', segmentMap, 'segments.png')
-  body.append('segments', JSON.stringify(pieces))
-  body.append('prompt', prompt)
-  console.group('Qwen request')
-  logImage('image', image)
-  logImage('composite', composite)
-  logImage('segmentMap', segmentMap)
-  console.log('segments', pieces)
-  console.log('prompt', prompt)
-  console.groupEnd()
+async function postInfer(url: string, body: FormData, exchange: InferExchange, signal: AbortSignal): Promise<unknown> {
   let response: Response
   try {
-    response = await fetch(INFER_URL, { method: 'POST', body, signal })
+    response = await fetch(url, { method: 'POST', body, signal })
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw withExchange('Inference timed out', exchange)
     throw withExchange('Could not reach Qwen', exchange)
@@ -263,9 +271,51 @@ export async function inferStroke(image: Blob, spans: Point2D[][], curve: Point2
     const detail = payload && typeof payload === 'object' ? (payload as { detail?: unknown }).detail : undefined
     throw withExchange(typeof detail === 'string' && detail ? detail : `Inference failed (${response.status})`, exchange)
   }
+  return payload
+}
+
+export async function inferStroke(image: Blob, spans: Point2D[][], curve: Point2D[], signal: AbortSignal): Promise<{ segments: MotionSegment[]; exchange: InferExchange }> {
+  const { composite, segmentMap } = await requestImages(image, curve, spans)
+  const prompt = systemPrompt.trim()
+  const pieces = spans.map((_, id) => ({ id }))
+  const exchange: InferExchange = { mode: 'interactive', prompt, composite, segmentMap, segments: pieces, response: null }
+  const body = new FormData()
+  body.append('image', image, 'image.png')
+  body.append('composite', composite, 'composite.png')
+  body.append('segmentMap', segmentMap, 'segments.png')
+  body.append('segments', JSON.stringify(pieces))
+  body.append('prompt', prompt)
+  console.group('Qwen request (interactive)')
+  logImage('image', image)
+  logImage('composite', composite)
+  logImage('segmentMap', segmentMap)
+  console.log('segments', pieces)
+  console.log('prompt', prompt)
+  console.groupEnd()
+  const payload = await postInfer(INFER_URL, body, exchange, signal)
   try {
     return { segments: readSegments(payload, spans.length), exchange }
   } catch (error) {
     throw withExchange(error instanceof Error ? error.message : 'Inference failed', exchange)
   }
+}
+
+export async function inferPure(image: Blob, curve: Point2D[], signal: AbortSignal): Promise<{ data: Record<string, unknown>; exchange: InferExchange }> {
+  const composite = await renderComposite(image, curve)
+  const prompt = purePrompt.trim()
+  const exchange: InferExchange = { mode: 'pure', prompt, composite, segmentMap: null, segments: null, response: null }
+  const body = new FormData()
+  body.append('image', image, 'image.png')
+  body.append('composite', composite, 'composite.png')
+  body.append('prompt', prompt)
+  console.group('Qwen request (pure)')
+  logImage('image', image)
+  logImage('composite', composite)
+  console.log('prompt', prompt)
+  console.groupEnd()
+  const payload = await postInfer(PURE_INFER_URL, body, exchange, signal)
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw withExchange('Inference returned invalid JSON', exchange)
+  }
+  return { data: payload as Record<string, unknown>, exchange }
 }

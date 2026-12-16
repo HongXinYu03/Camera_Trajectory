@@ -4,6 +4,7 @@ export interface Point2D {
 }
 
 export type ToolMode = 'draw' | 'hand' | 'pen'
+export type InferMode = 'interactive' | 'pure'
 
 export interface PenAnchor {
   point: Point2D
