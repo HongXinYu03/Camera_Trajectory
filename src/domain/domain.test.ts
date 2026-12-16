@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { readSegments } from './infer'
-import { fitBezier } from './bezier'
+import { fitBezier, samplePen } from './bezier'
 import { clampPoint, dist, smoothStroke } from './smooth'
 import type { Point2D } from './types'
 
@@ -86,15 +86,25 @@ describe('smooth stroke', () => {
     expect(fitted.knots.length).toBeGreaterThan(straight.knots.length)
   })
 
+  it('bends a pen stroke toward the dragged handle', () => {
+    const samples = samplePen([
+      { point: { x: 0.2, y: 0.5 }, handleIn: { x: 0.1, y: 0.5 }, handleOut: { x: 0.35, y: 0.2 } },
+      { point: { x: 0.8, y: 0.5 }, handleIn: { x: 0.65, y: 0.8 }, handleOut: { x: 0.9, y: 0.5 } },
+    ])
+    expect(samples[0]).toEqual({ x: 0.2, y: 0.5 })
+    expect(samples[samples.length - 1].x).toBeCloseTo(0.8, 5)
+    expect(Math.max(...samples.map((point) => Math.abs(point.y - 0.5)))).toBeGreaterThan(0.05)
+  })
+
   it('reads Qwen segments that cover the stroke and rejects a broken reply', () => {
     const segments = readSegments(
       {
         segments: [
-          { startIndex: 0, endIndex: 2, position: 'Path Follow', orientation: 'Forward' },
-          { startIndex: 2, endIndex: 4, position: 'Orbit', orientation: 'Aim', targetAnchor: { x: 0.4, y: 0.5 } },
+          { startIndex: 0, endIndex: 1, position: 'Path Follow', orientation: 'Forward' },
+          { startIndex: 2, endIndex: 3, position: 'Orbit', orientation: 'Aim', targetAnchor: { x: 0.4, y: 0.5 } },
         ],
       },
-      5,
+      4,
     )
     expect(segments.map((segment) => segment.position)).toEqual(['Path Follow', 'Orbit'])
     expect(() => readSegments({ segments: [{ startIndex: 0, endIndex: 1, position: 'Truck', orientation: 'Forward' }] }, 4)).toThrow(

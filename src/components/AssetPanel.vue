@@ -22,7 +22,7 @@ function path(points: Point2D[]) {
 
 function segmentPath(slide: SlideAsset, segment: MotionSegment) {
   const points: Point2D[] = []
-  for (let index = segment.startIndex; index < segment.endIndex; index++) {
+  for (let index = segment.startIndex; index <= segment.endIndex; index++) {
     const span = slide.spans?.[index]
     if (!span?.length) continue
     if (points.length === 0) points.push(...span)

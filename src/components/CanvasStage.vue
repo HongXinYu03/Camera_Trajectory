@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ImagePlus } from 'lucide-vue-next'
+import { mirrorHandle, samplePen } from '../domain/bezier'
 import { clampPoint, dist } from '../domain/smooth'
-import type { MotionSegment, Point2D } from '../domain/types'
+import type { MotionSegment, PenAnchor, Point2D, ToolMode } from '../domain/types'
 
 const segmentColors = ['#3B6E8C', '#B86A45', '#3E7C6F', '#7B5B8C', '#A3843A', '#4E6E8C']
 
@@ -14,11 +15,21 @@ const props = defineProps<{
   loading: boolean
   error: string | null
   clearing: boolean
-  tool: 'draw' | 'hand'
+  tool: ToolMode
 }>()
 
 const barMode = ref<'off' | 'run' | 'done' | 'retract'>('off')
 let barTimer = 0
+
+watch(
+  () => props.tool,
+  (tool) => {
+    if (tool === 'pen') return
+    pen.value = []
+    penCursor.value = null
+    penPlacing.value = false
+  },
+)
 
 watch(
   () => [props.loading, props.error] as const,
@@ -59,12 +70,25 @@ const natW = ref(0)
 const natH = ref(0)
 const view = ref({ x: 0, y: 0, scale: 1 })
 const drawing = ref<Point2D[] | null>(null)
+const pen = ref<PenAnchor[]>([])
+const penCursor = ref<Point2D | null>(null)
+const penPlacing = ref(false)
 
-type Drag = { kind: 'draw'; pointerId: number } | { kind: 'pan'; pointerId: number; x: number; y: number }
+type Drag = { kind: 'draw'; pointerId: number } | { kind: 'pen'; pointerId: number } | { kind: 'pan'; pointerId: number; x: number; y: number }
 let drag: Drag | null = null
 let observer: ResizeObserver | undefined
 
+function onPenKey(event: KeyboardEvent) {
+  if (props.tool !== 'pen') return
+  if (event.key === 'Enter') finishPen()
+  if (event.key === 'Escape') {
+    pen.value = []
+    penCursor.value = null
+  }
+}
+
 onMounted(() => {
+  window.addEventListener('keydown', onPenKey)
   observer = new ResizeObserver(() => {
     if (!stageEl.value) return
     stageW.value = stageEl.value.clientWidth
@@ -73,7 +97,10 @@ onMounted(() => {
   if (stageEl.value) observer.observe(stageEl.value)
 })
 
-onBeforeUnmount(() => observer?.disconnect())
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onPenKey)
+  observer?.disconnect()
+})
 
 watch(
   () => props.imageUrl,
@@ -135,12 +162,37 @@ function capture(event: PointerEvent) {
   }
 }
 
+let lastPenClick = 0
+
+function finishPen() {
+  const anchors = pen.value
+  pen.value = []
+  penCursor.value = null
+  penPlacing.value = false
+  drag = null
+  if (anchors.length >= 2) emit('commit', samplePen(anchors))
+}
+
 function onPointerDown(event: PointerEvent) {
   if (!props.imageUrl || event.button !== 0) return
   const norm = eventToNorm(event)
   const onImage = norm != null && inside(norm)
+  if (props.tool === 'pen' && onImage && norm && performance.now() - lastPenClick < 280) {
+    lastPenClick = 0
+    finishPen()
+    return
+  }
   if (!onImage || !norm || props.tool === 'hand') {
     drag = { kind: 'pan', pointerId: event.pointerId, x: event.clientX, y: event.clientY }
+    capture(event)
+    return
+  }
+  if (props.tool === 'pen') {
+    lastPenClick = performance.now()
+    const point = clampPoint(norm)
+    pen.value = [...pen.value, { point, handleIn: null, handleOut: null }]
+    penPlacing.value = true
+    drag = { kind: 'pen', pointerId: event.pointerId }
     capture(event)
     return
   }
@@ -150,8 +202,23 @@ function onPointerDown(event: PointerEvent) {
 }
 
 function onPointerMove(event: PointerEvent) {
+  if (props.tool === 'pen') {
+    const hover = eventToNorm(event)
+    penCursor.value = hover && inside(hover) ? clampPoint(hover) : null
+  }
   const active = drag
   if (!active || active.pointerId !== event.pointerId) return
+  if (active.kind === 'pen') {
+    const norm = eventToNorm(event)
+    if (!norm) return
+    const point = clampPoint(norm)
+    const anchors = pen.value
+    const current = anchors[anchors.length - 1]
+    if (!current || dist(current.point, point) < 0.01) return
+    const handleOut = point
+    pen.value = [...anchors.slice(0, -1), { ...current, handleOut, handleIn: mirrorHandle(current.point, handleOut) }]
+    return
+  }
   if (active.kind === 'pan') {
     view.value = {
       ...view.value,
@@ -170,6 +237,7 @@ function onPointerMove(event: PointerEvent) {
 
 function onPointerUp(event: PointerEvent) {
   if (!drag || drag.pointerId !== event.pointerId) return
+  if (drag.kind === 'pen') penPlacing.value = false
   if (drag.kind === 'draw') {
     const points = drawing.value ?? []
     drawing.value = null
@@ -210,7 +278,7 @@ function toPath(points: Point2D[]) {
 
 function segmentPoints(segment: MotionSegment): Point2D[] {
   const points: Point2D[] = []
-  for (let index = segment.startIndex; index < segment.endIndex; index++) {
+  for (let index = segment.startIndex; index <= segment.endIndex; index++) {
     const span = props.spans?.[index]
     if (!span?.length) continue
     if (points.length === 0) points.push(...span)
@@ -254,7 +322,7 @@ function segmentMid(segment: MotionSegment) {
       :style="{ left: `${frame.left}px`, top: `${frame.top}px`, width: `${frame.width}px`, height: `${frame.height}px` }"
     >
       <img :src="imageUrl" alt="" draggable="false" />
-      <svg v-if="natW && visible" :class="{ leaving: clearing }" :viewBox="`0 0 ${natW} ${natH}`">
+      <svg v-if="natW && (visible || pen.length)" :class="{ leaving: clearing }" :viewBox="`0 0 ${natW} ${natH}`">
         <template v-if="!drawing && segments && stroke">
           <g class="stroke-color" :class="{ on: true }">
           <template v-for="(segment, index) in segments" :key="index">
@@ -289,6 +357,32 @@ function segmentMid(segment: MotionSegment) {
           </template>
           </g>
         </template>
+        <g v-if="tool === 'pen' && pen.length">
+          <path :d="toPath(samplePen(pen, penPlacing ? null : penCursor))" fill="none" stroke="#E23B3B" :stroke-width="strokeWidth" stroke-linecap="round" stroke-linejoin="round" />
+          <template v-for="(anchor, index) in pen" :key="index">
+            <line
+              v-if="anchor.handleOut"
+              :x1="anchor.point.x * natW"
+              :y1="anchor.point.y * natH"
+              :x2="anchor.handleOut.x * natW"
+              :y2="anchor.handleOut.y * natH"
+              stroke="#3B6E8C"
+              :stroke-width="strokeWidth * 0.45"
+            />
+            <line
+              v-if="anchor.handleIn"
+              :x1="anchor.point.x * natW"
+              :y1="anchor.point.y * natH"
+              :x2="anchor.handleIn.x * natW"
+              :y2="anchor.handleIn.y * natH"
+              stroke="#3B6E8C"
+              :stroke-width="strokeWidth * 0.45"
+            />
+            <circle v-if="anchor.handleOut" :cx="anchor.handleOut.x * natW" :cy="anchor.handleOut.y * natH" :r="strokeWidth * 0.9" fill="#fff" stroke="#3B6E8C" :stroke-width="strokeWidth * 0.4" />
+            <circle v-if="anchor.handleIn" :cx="anchor.handleIn.x * natW" :cy="anchor.handleIn.y * natH" :r="strokeWidth * 0.9" fill="#fff" stroke="#3B6E8C" :stroke-width="strokeWidth * 0.4" />
+            <circle :cx="anchor.point.x * natW" :cy="anchor.point.y * natH" :r="strokeWidth * 1.15" fill="#fff" stroke="#E23B3B" :stroke-width="strokeWidth * 0.45" />
+          </template>
+        </g>
         <path
           v-if="visible"
           class="stroke-red"

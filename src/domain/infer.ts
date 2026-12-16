@@ -1,4 +1,4 @@
-import drawablePrompt from '../../agent/prompts/drawable.md?raw'
+import systemPrompt from '../../agent/prompts/Qwen_system_prompt.md?raw'
 import type { MotionSegment, OrientationType, Point2D, PositionType } from './types'
 
 export const INFER_URL = 'http://175.178.152.10:5503/v1/infer'
@@ -7,7 +7,7 @@ const POSITIONS = new Set<PositionType>(['Dolly', 'Truck', 'Pedestal', 'Orbit', 
 const ALLOWED: Record<PositionType, OrientationType[]> = {
   Orbit: ['Aim'],
   Weave: ['Aim', 'Lock', 'Forward'],
-  'Path Follow': ['Forward', 'Aim'],
+  'Path Follow': ['Forward', 'Aim', 'Lock'],
   Dolly: ['Aim', 'Lock', 'Forward'],
   Truck: ['Aim', 'Lock'],
   Pedestal: ['Aim', 'Lock'],
@@ -24,7 +24,7 @@ export function readSegments(body: unknown, pointCount: number): MotionSegment[]
     throw new Error('Inference segments do not cover the stroke')
   }
   for (let i = 1; i < segments.length; i++) {
-    if (segments[i - 1].endIndex !== segments[i].startIndex) {
+    if (segments[i - 1].endIndex + 1 !== segments[i].startIndex) {
       throw new Error('Inference segments do not meet')
     }
   }
@@ -48,7 +48,7 @@ function readSegment(item: unknown, index: number, pointCount: number): MotionSe
   if (typeof startIndex !== 'number' || typeof endIndex !== 'number' || !Number.isInteger(startIndex) || !Number.isInteger(endIndex)) {
     throw new Error(`Segment ${index + 1} has invalid indices`)
   }
-  if (startIndex < 0 || endIndex >= pointCount || endIndex <= startIndex) {
+  if (startIndex < 0 || endIndex >= pointCount || endIndex < startIndex) {
     throw new Error(`Segment ${index + 1} points outside the stroke`)
   }
   const segment: MotionSegment = {
@@ -70,50 +70,136 @@ function readSegment(item: unknown, index: number, pointCount: number): MotionSe
   return segment
 }
 
-export async function strokeOverlay(image: Blob, curve: Point2D[], knots: Point2D[]): Promise<Blob> {
-  const bitmap = await createImageBitmap(image)
-  const canvas = document.createElement('canvas')
-  canvas.width = bitmap.width
-  canvas.height = bitmap.height
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('Could not draw the stroke overlay')
-  ctx.strokeStyle = '#E23B3B'
-  ctx.lineWidth = Math.max(bitmap.width, bitmap.height) * 0.006
-  ctx.lineCap = 'round'
-  ctx.lineJoin = 'round'
+function strokeLine(ctx: CanvasRenderingContext2D, points: Point2D[], width: number, height: number) {
   ctx.beginPath()
-  curve.forEach((point, index) => {
-    const x = point.x * bitmap.width
-    const y = point.y * bitmap.height
+  points.forEach((point, index) => {
+    const x = point.x * width
+    const y = point.y * height
     if (index === 0) ctx.moveTo(x, y)
     else ctx.lineTo(x, y)
   })
   ctx.stroke()
-  const scale = Math.max(bitmap.width, bitmap.height)
-  ctx.font = `${Math.max(12, Math.round(scale * 0.028))}px sans-serif`
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  knots.forEach((point, index) => {
-    const x = point.x * bitmap.width
-    const y = point.y * bitmap.height
-    const next = knots[Math.min(index + 1, knots.length - 1)]
-    const prev = knots[Math.max(index - 1, 0)]
-    const length = Math.hypot(next.x - prev.x, next.y - prev.y) || 1
-    const offset = scale * 0.032
-    ctx.beginPath()
-    ctx.arc(x, y, scale * 0.008, 0, Math.PI * 2)
-    ctx.fillStyle = '#ffffff'
-    ctx.fill()
-    ctx.lineWidth = scale * 0.002
-    ctx.strokeStyle = '#E23B3B'
-    ctx.stroke()
-    ctx.fillStyle = '#1e293b'
-    ctx.fillText(String(index), x + ((prev.y - next.y) / length) * offset, y + ((next.x - prev.x) / length) * offset)
-  })
-  bitmap.close()
+}
+
+async function canvasBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
   if (!blob) throw new Error('Could not draw the stroke overlay')
   return blob
+}
+
+export async function requestImages(image: Blob, curve: Point2D[], spans: Point2D[][]): Promise<{ composite: Blob; segmentMap: Blob }> {
+  const bitmap = await createImageBitmap(image)
+  const width = bitmap.width
+  const height = bitmap.height
+  const composite = document.createElement('canvas')
+  composite.width = width
+  composite.height = height
+  const compositeCtx = composite.getContext('2d')
+  const segmentMap = document.createElement('canvas')
+  segmentMap.width = width
+  segmentMap.height = height
+  const mapCtx = segmentMap.getContext('2d')
+  if (!compositeCtx || !mapCtx) throw new Error('Could not draw the stroke overlay')
+  compositeCtx.drawImage(bitmap, 0, 0)
+  mapCtx.fillStyle = '#ffffff'
+  mapCtx.fillRect(0, 0, width, height)
+  const scale = Math.max(width, height)
+  const lineWidth = scale * 0.006
+  compositeCtx.strokeStyle = '#E23B3B'
+  compositeCtx.lineWidth = lineWidth
+  compositeCtx.lineCap = 'round'
+  compositeCtx.lineJoin = 'round'
+  strokeLine(compositeCtx, curve, width, height)
+  const pieceColors = ['#E23B3B', '#3B6E8C']
+  const fontSize = Math.max(16, Math.round(scale * 0.02))
+  mapCtx.font = `${fontSize}px sans-serif`
+  mapCtx.textAlign = 'center'
+  mapCtx.textBaseline = 'middle'
+  mapCtx.lineCap = 'round'
+  mapCtx.lineJoin = 'round'
+  const occupied: { x: number; y: number; w: number; h: number }[] = []
+  const parked: { index: number; color: string; x: number; y: number }[] = []
+  spans.forEach((span, index) => {
+    if (span.length < 2) return
+    const color = pieceColors[index % pieceColors.length]
+    const trim = Math.max(1, Math.floor(span.length * 0.08))
+    const body = span.slice(trim, Math.max(trim + 2, span.length - trim))
+    mapCtx.strokeStyle = color
+    mapCtx.lineWidth = lineWidth
+    strokeLine(mapCtx, body, width, height)
+    const at = Math.floor(body.length / 2)
+    const mid = body[at]
+    const before = body[Math.max(0, at - 1)]
+    const after = body[Math.min(body.length - 1, at + 1)]
+    const tx = (after.x - before.x) * width
+    const ty = (after.y - before.y) * height
+    const length = Math.hypot(tx, ty) || 1
+    const nx = -ty / length
+    const ny = tx / length
+    const text = String(index)
+    const boxW = mapCtx.measureText(text).width + fontSize * 0.8
+    const boxH = fontSize * 1.4
+    const originX = mid.x * width
+    const originY = mid.y * height
+    let labelX = originX
+    let labelY = originY
+    let placed = false
+    for (let step = 2; step <= 14 && !placed; step++) {
+      for (const side of [1, -1]) {
+        const x = originX + nx * fontSize * step * side
+        const y = originY + ny * fontSize * step * side
+        const box = { x: x - boxW / 2, y: y - boxH / 2, w: boxW, h: boxH }
+        const inside = box.x > 4 && box.y > 4 && box.x + box.w < width - 4 && box.y + box.h < height - 4
+        const clear = inside && occupied.every((item) => item.x + item.w < box.x || box.x + box.w < item.x || item.y + item.h < box.y || box.y + box.h < item.y)
+        if (!clear) continue
+        labelX = x
+        labelY = y
+        occupied.push(box)
+        placed = true
+        break
+      }
+    }
+    if (!placed) {
+      parked.push({ index, color, x: originX, y: originY })
+      return
+    }
+    const bracket = body.map((point) => ({
+      x: point.x + (nx * fontSize * 0.7) / width,
+      y: point.y + (ny * fontSize * 0.7) / height,
+    }))
+    mapCtx.strokeStyle = color
+    mapCtx.lineWidth = Math.max(2, lineWidth * 0.45)
+    strokeLine(mapCtx, bracket, width, height)
+    mapCtx.fillStyle = '#ffffff'
+    mapCtx.fillRect(labelX - boxW / 2, labelY - boxH / 2, boxW, boxH)
+    mapCtx.strokeStyle = color
+    mapCtx.lineWidth = Math.max(2, scale * 0.002)
+    mapCtx.strokeRect(labelX - boxW / 2, labelY - boxH / 2, boxW, boxH)
+    mapCtx.fillStyle = color
+    mapCtx.fillText(text, labelX, labelY)
+  })
+  parked.forEach((item, order) => {
+    const text = String(item.index)
+    const boxW = mapCtx.measureText(text).width + fontSize * 0.8
+    const boxH = fontSize * 1.4
+    const labelX = width - boxW / 2 - fontSize
+    const labelY = fontSize + order * (boxH + 6)
+    mapCtx.strokeStyle = item.color
+    mapCtx.lineWidth = Math.max(1, scale * 0.0015)
+    mapCtx.beginPath()
+    mapCtx.moveTo(item.x, item.y)
+    mapCtx.lineTo(labelX, labelY)
+    mapCtx.stroke()
+    mapCtx.fillStyle = '#ffffff'
+    mapCtx.fillRect(labelX - boxW / 2, labelY - boxH / 2, boxW, boxH)
+    mapCtx.strokeStyle = item.color
+    mapCtx.lineWidth = Math.max(2, scale * 0.002)
+    mapCtx.strokeRect(labelX - boxW / 2, labelY - boxH / 2, boxW, boxH)
+    mapCtx.fillStyle = item.color
+    mapCtx.fillText(text, labelX, labelY)
+  })
+  bitmap.close()
+  return { composite: await canvasBlob(composite), segmentMap: await canvasBlob(segmentMap) }
 }
 
 function logImage(label: string, blob: Blob) {
@@ -123,41 +209,63 @@ function logImage(label: string, blob: Blob) {
   console.log(label, image)
 }
 
-export async function inferStroke(image: Blob, knots: Point2D[], curve: Point2D[], signal: AbortSignal): Promise<MotionSegment[]> {
-  const overlay = await strokeOverlay(image, curve, knots)
+export interface InferExchange {
+  prompt: string
+  composite: Blob
+  segmentMap: Blob
+  segments: { id: number }[]
+  response: unknown
+}
+
+function withExchange(message: string, exchange: InferExchange) {
+  const error = new Error(message) as Error & { exchange: InferExchange }
+  error.exchange = exchange
+  return error
+}
+
+export async function inferStroke(image: Blob, spans: Point2D[][], curve: Point2D[], signal: AbortSignal): Promise<{ segments: MotionSegment[]; exchange: InferExchange }> {
+  const { composite, segmentMap } = await requestImages(image, curve, spans)
+  const prompt = systemPrompt.trim()
+  const pieces = spans.map((_, id) => ({ id }))
+  const exchange: InferExchange = { prompt, composite, segmentMap, segments: pieces, response: null }
   const body = new FormData()
-  const prompt = drawablePrompt.trim()
   body.append('image', image, 'image.png')
-  body.append('overlay', overlay, 'overlay.png')
-  body.append('points', JSON.stringify(knots))
+  body.append('composite', composite, 'composite.png')
+  body.append('segmentMap', segmentMap, 'segments.png')
+  body.append('segments', JSON.stringify(pieces))
   body.append('prompt', prompt)
   console.group('Qwen request')
   logImage('image', image)
-  logImage('overlay', overlay)
-  console.log('points', knots)
+  logImage('composite', composite)
+  logImage('segmentMap', segmentMap)
+  console.log('segments', pieces)
   console.log('prompt', prompt)
   console.groupEnd()
   let response: Response
   try {
     response = await fetch(INFER_URL, { method: 'POST', body, signal })
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') throw new Error('Inference timed out')
-    throw new Error('Could not reach Qwen')
+    if (error instanceof DOMException && error.name === 'AbortError') throw withExchange('Inference timed out', exchange)
+    throw withExchange('Could not reach Qwen', exchange)
   }
   const text = await response.text()
-  let payload: unknown = null
+  let payload: unknown = text
   if (text) {
     try {
       payload = JSON.parse(text)
     } catch {
-      console.log('Qwen output', text)
-      throw new Error('Inference returned unreadable JSON')
+      payload = text
     }
   }
+  exchange.response = payload
   console.log('Qwen output', payload)
   if (!response.ok) {
     const detail = payload && typeof payload === 'object' ? (payload as { detail?: unknown }).detail : undefined
-    throw new Error(typeof detail === 'string' && detail ? detail : `Inference failed (${response.status})`)
+    throw withExchange(typeof detail === 'string' && detail ? detail : `Inference failed (${response.status})`, exchange)
   }
-  return readSegments(payload, knots.length)
+  try {
+    return { segments: readSegments(payload, spans.length), exchange }
+  } catch (error) {
+    throw withExchange(error instanceof Error ? error.message : 'Inference failed', exchange)
+  }
 }

@@ -5,9 +5,11 @@ import CanvasStage from './components/CanvasStage.vue'
 import Toolbar from './components/Toolbar.vue'
 import TopBar from './components/TopBar.vue'
 import { fitBezier } from './domain/bezier'
-import { inferStroke } from './domain/infer'
+import { compositePng } from './domain/composite'
+import DevPanel from './components/DevPanel.vue'
+import { inferStroke, type InferExchange } from './domain/infer'
 import { smoothStroke } from './domain/smooth'
-import type { Point2D } from './domain/types'
+import type { Point2D, ToolMode } from './domain/types'
 
 interface Slide extends SlideAsset {
   file: Blob
@@ -17,11 +19,13 @@ interface Slide extends SlideAsset {
 const slides = ref<Slide[]>([])
 const activeId = ref<string | null>(null)
 const panelCollapsed = ref(false)
+const devCollapsed = ref(false)
+const exchange = ref<InferExchange | null>(null)
 const loading = ref(false)
 const error = ref<string | null>(null)
 const clearing = ref(false)
 const zoom = ref(1)
-const tool = ref<'draw' | 'hand'>('draw')
+const tool = ref<ToolMode>('draw')
 const fileEl = ref<HTMLInputElement | null>(null)
 const active = computed(() => slides.value.find((slide) => slide.id === activeId.value) ?? null)
 
@@ -183,6 +187,26 @@ function onCommit(points: Point2D[]) {
   error.value = null
 }
 
+async function exportPng(copy: boolean) {
+  const slide = active.value
+  if (!slide) return
+  try {
+    const blob = await compositePng(slide.file, slide.stroke, slide.spans, slide.segments)
+    if (copy) {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+      return
+    }
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${slide.name.replace(/\.[^.]+$/, '') || 'stroke'}.png`
+    link.click()
+    URL.revokeObjectURL(url)
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : 'Could not export the image'
+  }
+}
+
 async function infer() {
   const slide = active.value
   if (!slide?.stroke || !slide.knots || loading.value) return
@@ -195,12 +219,14 @@ async function infer() {
   error.value = null
   slide.segments = null
   try {
-    const next = await inferStroke(slide.file, slide.knots, slide.stroke, controller.signal)
+    const result = await inferStroke(slide.file, slide.spans ?? [], slide.stroke, controller.signal)
     if (current !== requestId) return
+    exchange.value = result.exchange
     const target = slides.value.find((item) => item.id === slideId)
-    if (target) target.segments = next
+    if (target) target.segments = result.segments
   } catch (caught) {
     if (current !== requestId) return
+    if (caught && typeof caught === 'object' && 'exchange' in caught) exchange.value = (caught as { exchange: InferExchange }).exchange
     error.value = controller.signal.aborted ? 'Inference timed out' : caught instanceof Error ? caught.message : 'Could not reach Qwen'
   } finally {
     window.clearTimeout(timeout)
@@ -255,11 +281,15 @@ onBeforeUnmount(() => {
           :tool="tool"
           :can-clear="!!active?.stroke"
           :can-infer="!!active?.stroke && !!active?.knots && !loading && !clearing"
+          :can-export="!!active"
           @tool="tool = $event"
           @infer="infer"
+          @export="exportPng(false)"
+          @copy-image="exportPng(true)"
           @clear="clearStroke"
         />
       </div>
+      <DevPanel :collapsed="devCollapsed" :image-url="active?.url ?? null" :exchange="exchange" @toggle="devCollapsed = !devCollapsed" />
     </div>
   </div>
 </template>

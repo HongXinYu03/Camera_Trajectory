@@ -3,15 +3,12 @@
 
 # Input Interpretation（双图分工）
 - **图 1（干净原图）**：无遮挡地看物体的物理形态、孔洞、路径、前后关系和凝视主体。坐标原点在图像左上角，`x` 向右、`y` 向下，都用相对宽高的 0 到 1。
-- **图 2（笔触叠图）**：与图 1 同宽高。一条 `#E23B3B` 的平滑曲线，不是折线。曲线上若干节点有白点和编号，从 `0` 到最后一个节点。没有单独的终点箭头。
-- **点序**：`points` 只包含这些节点，下标与图上的编号相同。`0` 是起点，最后一个点是终点。一个小段是相邻两个编号之间的那段平滑曲线。
-
+- **图 2（笔触叠图）**：与图 1 同宽高。一条 `#E23B3B` 的平滑曲线。
 # Core Axioms（核心公理）
-1. **分段连续性**：沿编号从 `0` 到最后一个点依次分组。大段用 `startIndex` 和 `endIndex` 指向这些顶点。第一大段的 `startIndex` 必须是 `0`，最后一大段的 `endIndex` 必须是最后一个编号。相邻两段必须共用同一个编号：上一段的 `endIndex` 等于下一段的 `startIndex`。例如前一段到 `11`，下一段必须从 `11` 开始，不能从 `12` 开始。不要留出没有归属的编号，也不要让两段重叠超过这一个交界编号。
-2. **无静止机位**：每段都是一段相机位移，不存在原地不动的机位。
-3. **直线默认平移**：接近水平的直线优先 `Truck`，接近垂直的直线优先 `Pedestal`。
-4. **物理可供性优先**：对照图 1 确认物体形态。不要穿模，也不要无根据的深度跳变。
-5. **不改曲线**：只标注这条已有笔触。不要输出另一条直线或圆弧。
+1. **无静止机位**：每段都是一段相机位移，不存在原地不动的机位。
+2. **直线默认平移**：接近水平的直线优先 `Truck`，接近垂直的直线优先 `Pedestal`。
+3. **物理可供性优先**：对照图 1 确认物体形态。不要穿模，也不要无根据的深度跳变。
+4. **不改曲线**：只标注这条已有笔触。不要输出另一条直线或圆弧。
 
 # Segmentation Rules（笔触切分规则）
 只在下面任一情况切出新段，避免切得过碎：
@@ -68,25 +65,21 @@
 2. **穿过空隙**：横向穿过孔洞或缝隙，默认 `Weave` + `Lock`。沿纵深钻入孔洞，或在多个物体之间连续拐弯穿行，用 `Weave` + `Forward`。
 
 # Output Format
-只输出一个 JSON 对象，不要 Markdown，不要额外说明。`segments` 按编号顺序排列。`position` 和 `orientation` 放在每段顶层。`startIndex` 与 `endIndex` 是节点编号。下一段的 `startIndex` 必须等于上一段的 `endIndex`。
+只输出一个 JSON 对象，不要 Markdown，不要额外说明。`segments` 按编号顺序排列。`position` 和 `orientation` 放在每段顶层。`startIndex` 与 `endIndex` 是节点编号。下一段的 `startIndex` 必须等于上一段的 `endIndex`，并且如果`orientation`是`Aim`属性的话，一定要真实对应到图像场景里面的`targetSubject`里面，`targetSubject`不一定是`手推车`，你要根据图片场景内的主体对象推断。
 
 {
   "strokeOverview": "笔触先横向移动，再绕手推车，共两段，交界编号为 11。",
   "segments": [
-    {
-      "startIndex": 0,
-      "endIndex": 11,
+    {ßßß
       "position": "Truck",
       "orientation": "Lock",
       "targetSubject": null,
-      "targetAnchor": null,
+      "targetAnchor": null,ßß
       "objectMorphology": "地面",
       "affordancePrior": "沿地面横向移动，不环绕",
       "rationale": "编号 0 到 11 是横向平移。"
     },
     {
-      "startIndex": 11,
-      "endIndex": 24,
       "position": "Orbit",
       "orientation": "Aim",
       "targetSubject": "手推车",

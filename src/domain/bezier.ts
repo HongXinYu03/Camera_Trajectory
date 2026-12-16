@@ -1,5 +1,5 @@
 import { clampPoint, dist } from './smooth'
-import type { Point2D } from './types'
+import type { PenAnchor, Point2D } from './types'
 
 export interface FittedStroke {
   knots: Point2D[]
@@ -30,6 +30,28 @@ function spanSamples(knots: Point2D[], index: number): Point2D[] {
   const c1 = { x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6 }
   const c2 = { x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6 }
   return bezier(p1, c1, c2, p2, 12)
+}
+
+export function mirrorHandle(anchor: Point2D, handle: Point2D): Point2D {
+  return clampPoint({ x: anchor.x * 2 - handle.x, y: anchor.y * 2 - handle.y })
+}
+
+export function samplePen(anchors: PenAnchor[], preview?: Point2D | null): Point2D[] {
+  const points = anchors.map((anchor) => anchor)
+  if (preview && points.length) {
+    points.push({ point: preview, handleIn: null, handleOut: null })
+  }
+  if (points.length === 0) return []
+  if (points.length === 1) return [points[0].point]
+  const out: Point2D[] = []
+  for (let index = 0; index < points.length - 1; index++) {
+    const from = points[index]
+    const to = points[index + 1]
+    const samples = bezier(from.point, from.handleOut ?? from.point, to.handleIn ?? to.point, to.point, 16)
+    if (out.length === 0) out.push(...samples)
+    else out.push(...samples.slice(1))
+  }
+  return out
 }
 
 export function sampleSpline(knots: Point2D[]): { curve: Point2D[]; spans: Point2D[][] } {
