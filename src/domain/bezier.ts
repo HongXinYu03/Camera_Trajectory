@@ -1,4 +1,4 @@
-import { clampPoint, dist, pathLength, resample } from './smooth'
+import { clampPoint, dist } from './smooth'
 import type { Point2D } from './types'
 
 export interface FittedStroke {
@@ -29,7 +29,7 @@ function spanSamples(knots: Point2D[], index: number): Point2D[] {
   const p3 = knots[index + 2] ?? p2
   const c1 = { x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6 }
   const c2 = { x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6 }
-  return bezier(p1, c1, c2, p2, 8)
+  return bezier(p1, c1, c2, p2, 12)
 }
 
 export function sampleSpline(knots: Point2D[]): { curve: Point2D[]; spans: Point2D[][] } {
@@ -42,24 +42,28 @@ export function sampleSpline(knots: Point2D[]): { curve: Point2D[]; spans: Point
   return { curve, spans }
 }
 
-function distanceToPolyline(point: Point2D, points: Point2D[]): number {
-  let best = Infinity
-  for (let i = 1; i < points.length; i++) {
-    const a = points[i - 1]
-    const b = points[i]
-    const dx = b.x - a.x
-    const dy = b.y - a.y
-    const len2 = dx * dx + dy * dy
-    const t = len2 === 0 ? 0 : Math.min(1, Math.max(0, ((point.x - a.x) * dx + (point.y - a.y) * dy) / len2))
-    best = Math.min(best, dist(point, { x: a.x + dx * t, y: a.y + dy * t }))
-  }
-  return best
+function pointToSegment(point: Point2D, a: Point2D, b: Point2D): number {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const len2 = dx * dx + dy * dy
+  const t = len2 === 0 ? 0 : Math.min(1, Math.max(0, ((point.x - a.x) * dx + (point.y - a.y) * dy) / len2))
+  return dist(point, { x: a.x + dx * t, y: a.y + dy * t })
 }
 
-function deviation(source: Point2D[], curve: Point2D[]): number {
-  let worst = 0
-  for (const point of source) worst = Math.max(worst, distanceToPolyline(point, curve))
-  return worst
+function keepKnots(points: Point2D[], start: number, end: number, epsilon: number): number[] {
+  let farthest = 0
+  let index = start
+  for (let i = start + 1; i < end; i++) {
+    const gap = pointToSegment(points[i], points[start], points[end])
+    if (gap > farthest) {
+      farthest = gap
+      index = i
+    }
+  }
+  if (farthest <= epsilon || end <= start + 1) return [start, end]
+  const left = keepKnots(points, start, index, epsilon)
+  const right = keepKnots(points, index, end, epsilon)
+  return [...left.slice(0, -1), ...right]
 }
 
 export function fitBezier(dense: Point2D[]): FittedStroke {
@@ -67,13 +71,8 @@ export function fitBezier(dense: Point2D[]): FittedStroke {
     const knots = dense.map(clampPoint)
     return { knots, curve: knots, spans: [] }
   }
-  const total = pathLength(dense)
-  let fitted = sampleSpline(resample(dense, total / 4))
-  let knots = resample(dense, total / 4)
-  for (let edges = 4; edges <= 24; edges += 2) {
-    knots = resample(dense, total / edges)
-    fitted = sampleSpline(knots)
-    if (deviation(dense, fitted.curve) <= 0.01) break
-  }
+  const indexes = keepKnots(dense, 0, dense.length - 1, 0.004)
+  const knots = indexes.map((index) => clampPoint(dense[index]))
+  const fitted = sampleSpline(knots)
   return { knots, curve: fitted.curve, spans: fitted.spans }
 }

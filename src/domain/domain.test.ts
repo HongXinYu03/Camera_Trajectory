@@ -66,7 +66,24 @@ describe('smooth stroke', () => {
       const nearest = Math.min(...fitted.curve.map((sample) => dist(point, sample)))
       worst = Math.max(worst, nearest)
     }
-    expect(worst).toBeLessThan(0.02)
+    expect(worst).toBeLessThan(0.015)
+  })
+
+  it('uses few knots on a straight line and keeps a small loop', () => {
+    const straight = fitBezier(line({ x: 0.05, y: 0.4 }, { x: 0.95, y: 0.4 }, 30))
+    expect(straight.knots.length).toBeLessThanOrEqual(3)
+    const loop: Point2D[] = []
+    for (let index = 0; index <= 16; index++) loop.push({ x: 0.1 + index * 0.01, y: 0.5 })
+    for (let index = 0; index <= 28; index++) {
+      const angle = (index / 28) * Math.PI * 2
+      loop.push({ x: 0.26 + 0.03 * Math.cos(angle), y: 0.5 + 0.03 * Math.sin(angle) })
+    }
+    for (let index = 1; index <= 16; index++) loop.push({ x: 0.26 + index * 0.01, y: 0.5 })
+    const fitted = fitBezier(loop)
+    const top = { x: 0.26, y: 0.53 }
+    const nearest = Math.min(...fitted.curve.map((point) => dist(point, top)))
+    expect(nearest).toBeLessThan(0.008)
+    expect(fitted.knots.length).toBeGreaterThan(straight.knots.length)
   })
 
   it('reads Qwen segments that cover the stroke and rejects a broken reply', () => {

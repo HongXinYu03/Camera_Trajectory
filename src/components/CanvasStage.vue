@@ -14,6 +14,7 @@ const props = defineProps<{
   loading: boolean
   error: string | null
   clearing: boolean
+  tool: 'draw' | 'hand'
 }>()
 
 const barMode = ref<'off' | 'run' | 'done' | 'retract'>('off')
@@ -93,16 +94,23 @@ watch(
   },
 )
 
+const toolbarReserve = 72
+
+function fitBase() {
+  const usableHeight = Math.max(stageH.value - toolbarReserve, 1)
+  return Math.min(stageW.value / natW.value, usableHeight / natH.value)
+}
+
 const frame = computed(() => {
   if (!natW.value || !stageW.value) return null
-  const base = Math.min(stageW.value / natW.value, stageH.value / natH.value)
+  const base = fitBase()
   const width = natW.value * base * view.value.scale
   const height = natH.value * base * view.value.scale
   return {
     width,
     height,
     left: (stageW.value - width) / 2 + view.value.x,
-    top: (stageH.value - height) / 2 + view.value.y,
+    top: view.value.y,
   }
 })
 
@@ -131,7 +139,7 @@ function onPointerDown(event: PointerEvent) {
   if (!props.imageUrl || event.button !== 0) return
   const norm = eventToNorm(event)
   const onImage = norm != null && inside(norm)
-  if (!onImage || !norm) {
+  if (!onImage || !norm || props.tool === 'hand') {
     drag = { kind: 'pan', pointerId: event.pointerId, x: event.clientX, y: event.clientY }
     capture(event)
     return
@@ -178,13 +186,13 @@ function onWheel(event: WheelEvent) {
   const normX = (cursorX - frame.value.left) / frame.value.width
   const normY = (cursorY - frame.value.top) / frame.value.height
   const scale = Math.min(8, Math.max(0.25, view.value.scale * Math.exp(-event.deltaY * 0.001)))
-  const base = Math.min(stageW.value / natW.value, stageH.value / natH.value)
+  const base = fitBase()
   const width = natW.value * base * scale
   const height = natH.value * base * scale
   view.value = {
     scale,
     x: cursorX - normX * width - (stageW.value - width) / 2,
-    y: cursorY - normY * height - (stageH.value - height) / 2,
+    y: cursorY - normY * height,
   }
   emit('zoom', scale)
 }
@@ -224,7 +232,8 @@ function segmentMid(segment: MotionSegment) {
 <template>
   <div
     ref="stageEl"
-    class="stage draw"
+    class="stage"
+    :class="tool"
     @pointerdown="onPointerDown"
     @pointermove="onPointerMove"
     @pointerup="onPointerUp"
