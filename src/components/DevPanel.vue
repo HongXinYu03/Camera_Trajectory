@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Check, Copy, PanelRight } from 'lucide-vue-next'
-import type { InferExchange } from '../domain/infer'
+import { Check, ChevronDown, Copy, PanelRight } from 'lucide-vue-next'
+import { LOCAL_MODEL_ID, type InferExchange } from '../domain/infer'
+
 const props = defineProps<{
   collapsed: boolean
   imageUrl: string | null
@@ -11,6 +12,13 @@ const emit = defineEmits<{ toggle: [] }>()
 
 const compositeUrl = ref<string | null>(null)
 const segmentMapUrl = ref<string | null>(null)
+const panelWidth = ref(460)
+const openPrompt = ref(false)
+const openThinking = ref(false)
+const openResponse = ref(true)
+const preview = ref<{ src: string; title: string } | null>(null)
+const copiedKey = ref<'prompt' | 'response' | null>(null)
+let copyTimer: number | null = null
 
 function replaceUrl(current: string | null, blob: Blob | undefined) {
   if (current) URL.revokeObjectURL(current)
@@ -22,12 +30,28 @@ watch(
   (exchange) => {
     compositeUrl.value = replaceUrl(compositeUrl.value, exchange?.composite)
     segmentMapUrl.value = replaceUrl(segmentMapUrl.value, exchange?.segmentMap ?? undefined)
-    copied.value = false
+    copiedKey.value = null
+    if (exchange) openResponse.value = true
   },
+  { immediate: true },
 )
-const preview = ref<{ src: string; title: string } | null>(null)
-const copied = ref(false)
-let copyTimer: number | null = null
+
+function startResize(event: PointerEvent) {
+  if (props.collapsed) return
+  event.preventDefault()
+  const startX = event.clientX
+  const startW = panelWidth.value
+  const onMove = (ev: PointerEvent) => {
+    const next = startW + (startX - ev.clientX)
+    panelWidth.value = Math.min(720, Math.max(340, next))
+  }
+  const onUp = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+  }
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+}
 
 onMounted(() => window.addEventListener('keydown', onPreviewKey))
 onBeforeUnmount(() => {
@@ -37,14 +61,14 @@ onBeforeUnmount(() => {
   if (segmentMapUrl.value) URL.revokeObjectURL(segmentMapUrl.value)
 })
 
-async function copyResponse() {
-  if (!responseText.value) return
+async function copyText(key: 'prompt' | 'response', text: string) {
+  if (!text) return
   try {
-    await navigator.clipboard.writeText(responseText.value)
-    copied.value = true
+    await navigator.clipboard.writeText(text)
+    copiedKey.value = key
     if (copyTimer) window.clearTimeout(copyTimer)
     copyTimer = window.setTimeout(() => {
-      copied.value = false
+      copiedKey.value = null
     }, 1500)
   } catch {
     // clipboard unavailable
@@ -64,23 +88,34 @@ const responseText = computed(() => {
   const body = props.exchange.response
   return typeof body === 'string' ? body : JSON.stringify(body, null, 2)
 })
-
 </script>
 
 <template>
-  <aside class="dev-panel" :class="{ collapsed }">
+  <aside
+    class="dev-panel"
+    :class="{ collapsed }"
+    :style="collapsed ? undefined : { width: `${panelWidth}px` }"
+  >
+    <div v-if="!collapsed" class="dev-resizer" title="Drag to resize" @pointerdown="startResize" />
     <div class="dev-head">
       <span v-if="!collapsed" class="dev-title">
         Inspect
-        <span v-if="exchange" class="dev-mode">{{ exchange.mode === 'pure' ? 'Pure JSON' : 'Interactive' }}</span>
+        <span v-if="exchange" class="dev-mode">
+          {{ exchange.mode === 'prototype' ? 'Prototype' : exchange.mode === 'pure' ? 'Pure' : 'Interactive' }} · {{ exchange.model === LOCAL_MODEL_ID ? 'Qwen-8B' : exchange.model }}
+        </span>
+        <span v-if="exchange?.segments" class="dev-badge">
+          {{ exchange.segments.length }} spans
+        </span>
       </span>
       <button type="button" class="icon-button" aria-label="Collapse inspector" @click="emit('toggle')">
         <PanelRight :size="16" :stroke-width="1.5" />
       </button>
     </div>
+
     <div v-if="!collapsed" class="dev-body">
       <p v-if="!exchange" class="dev-empty">Run Infer to capture this request.</p>
       <template v-else>
+        <!-- Input Images -->
         <section class="dev-triple" :class="{ 'dev-dual': !exchange.segmentMap }">
           <figure>
             <figcaption>Image</figcaption>
@@ -101,29 +136,67 @@ const responseText = computed(() => {
             </button>
           </figure>
         </section>
-        <section v-if="exchange.segments">
-          <h2>Segments <span>{{ exchange.segments.length }}</span></h2>
-          <div class="dev-points">
-            <span v-for="segment in exchange.segments" :key="segment.id">{{ segment.id }}</span>
-          </div>
-        </section>
-        <section>
-          <h2>Prompt</h2>
-          <pre class="dev-long">{{ exchange.prompt }}</pre>
-        </section>
-        <section>
-          <div class="dev-section-head">
-            <h2>Response</h2>
-            <button v-if="responseText" type="button" class="dev-copy" @click="copyResponse">
-              <Check v-if="copied" :size="12" :stroke-width="1.5" />
+
+        <!-- Response Accordion (expanded by default, shows full text) -->
+        <section class="dev-card">
+          <div class="dev-accordion-head" role="button" tabindex="0" @click="openResponse = !openResponse" @keydown.enter="openResponse = !openResponse">
+            <span class="dev-accordion-label">
+              <ChevronDown :size="15" :stroke-width="1.75" class="dev-chevron" :class="{ open: openResponse }" />
+              Response
+            </span>
+            <button
+              v-if="responseText"
+              type="button"
+              class="dev-copy"
+              @click.stop="copyText('response', responseText)"
+            >
+              <Check v-if="copiedKey === 'response'" :size="12" :stroke-width="1.5" />
               <Copy v-else :size="12" :stroke-width="1.5" />
-              {{ copied ? 'Copied' : 'Copy' }}
+              {{ copiedKey === 'response' ? 'Copied' : 'Copy' }}
             </button>
           </div>
-          <pre class="dev-long">{{ responseText }}</pre>
+          <div v-show="openResponse" class="dev-accordion-body">
+            <pre class="dev-code">{{ responseText }}</pre>
+          </div>
+        </section>
+
+        <!-- Thinking Accordion (optional) -->
+        <section v-if="exchange.reasoning" class="dev-card">
+          <div class="dev-accordion-head" role="button" tabindex="0" @click="openThinking = !openThinking" @keydown.enter="openThinking = !openThinking">
+            <span class="dev-accordion-label">
+              <ChevronDown :size="15" :stroke-width="1.75" class="dev-chevron" :class="{ open: openThinking }" />
+              Thinking
+            </span>
+          </div>
+          <div v-show="openThinking" class="dev-accordion-body">
+            <pre class="dev-code">{{ exchange.reasoning }}</pre>
+          </div>
+        </section>
+
+        <!-- Prompt Accordion (collapsed by default, expands to full text) -->
+        <section class="dev-card">
+          <div class="dev-accordion-head" role="button" tabindex="0" @click="openPrompt = !openPrompt" @keydown.enter="openPrompt = !openPrompt">
+            <span class="dev-accordion-label">
+              <ChevronDown :size="15" :stroke-width="1.75" class="dev-chevron" :class="{ open: openPrompt }" />
+              Prompt
+            </span>
+            <button
+              type="button"
+              class="dev-copy"
+              @click.stop="copyText('prompt', exchange.prompt)"
+            >
+              <Check v-if="copiedKey === 'prompt'" :size="12" :stroke-width="1.5" />
+              <Copy v-else :size="12" :stroke-width="1.5" />
+              {{ copiedKey === 'prompt' ? 'Copied' : 'Copy' }}
+            </button>
+          </div>
+          <div v-show="openPrompt" class="dev-accordion-body">
+            <pre class="dev-code">{{ exchange.prompt }}</pre>
+          </div>
         </section>
       </template>
     </div>
+
     <Teleport to="body">
       <button v-if="preview" type="button" class="dev-lightbox" @click="preview = null">
         <img :src="preview.src" :alt="preview.title" @click.stop />

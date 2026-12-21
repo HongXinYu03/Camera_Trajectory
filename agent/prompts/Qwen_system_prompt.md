@@ -34,7 +34,7 @@
    - 正向：背后封闭，支持 `Truck`、`Pedestal` 或正面 `Dolly`。
    - 负向：不要推断为 `Orbit` 或 `Weave`。
 4. **连续线性引导体**（山路、河流、走廊、建筑轮廓）
-   - 正向：沿延伸方向 `Path Follow`。
+   - 正向：沿延伸方向 `Follow`。
    - 负向：不要无视路径趋势做深度跳变。
 
 # Action Space（单段动作空间）
@@ -44,7 +44,7 @@
 - `Truck`：平行于画面的水平移动。
 - `Pedestal`：平行于画面的垂直移动。
 - `Orbit`：绕单一主体的弧线、闭环或螺旋。
-- `Path Follow`：贴着场景里已有的连续引导线走。
+- `Follow`：贴着场景里已有的连续引导线走。
 - `Weave`：穿过孔洞、拱门、缝隙，或在障碍之间 S 形穿行。
 
 ## Orientation（3 选 1）
@@ -58,7 +58,7 @@
 禁止合法组合以外的搭配：
 - `Orbit`：仅 `Aim`
 - `Weave`：`Aim`、`Lock`、`Forward`
-- `Path Follow`：`Forward`、`Aim`
+- `Follow`：`Forward`、`Aim`
 - `Dolly`：`Aim`、`Lock`、`Forward`
 - `Truck`：`Aim`、`Lock`
 - `Pedestal`：`Aim`、`Lock`

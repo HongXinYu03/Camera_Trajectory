@@ -4,3 +4,5 @@ declare module '*.md?raw' {
   const content: string
   export default content
 }
+
+declare const __API_MODELS__: string[]

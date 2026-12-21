@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { readSegments } from './infer'
+import { parseChatJson, readSegments } from './infer'
+import { parsePureIntents, sampleCanonicalSegment, segmentEndpoints, syncAdjacentJunctions } from './canonical'
+import { getPrototypeById } from '../experiment/prototype'
+import { regularizeStrokeToCanonical, snapFollowToImage, type ImageField } from './regularize'
 import { fitBezier, samplePen } from './bezier'
 import { clampPoint, dist, smoothStroke } from './smooth'
 import type { Point2D } from './types'
@@ -110,5 +113,98 @@ describe('smooth stroke', () => {
     expect(() => readSegments({ segments: [{ startIndex: 0, endIndex: 1, position: 'Truck', orientation: 'Forward' }] }, 4)).toThrow(
       /orientation/,
     )
+  })
+
+  it('parses OpenAI-compatible JSON replies and rejects truncated output', () => {
+    expect(
+      parseChatJson({
+        choices: [{ finish_reason: 'stop', message: { content: '```json\n{"strokeOverview":"ok","segments":[]}\n```' } }],
+      }),
+    ).toEqual({ strokeOverview: 'ok', segments: [] })
+    expect(() =>
+      parseChatJson({
+        choices: [{ finish_reason: 'length', message: { content: '{"strokeOverview":"cut' } }],
+      }),
+    ).toThrow(/truncated/)
+  })
+
+  it('parses pure high-level intents and normalizes Follow to Path Follow', () => {
+    const intents = parsePureIntents({
+      strokeOverview: 'Truck then Follow',
+      segments: [
+        { position: 'Truck', orientation: 'Lock' },
+        { position: 'Follow', orientation: 'Forward' },
+      ],
+    })
+    expect(intents.map((i) => i.position)).toEqual(['Truck', 'Path Follow'])
+  })
+
+  it('regularizes multi-segment Truck -> Orbit strokes into canonical shapes', async () => {
+    const truckPart = line({ x: 0.1, y: 0.6 }, { x: 0.5, y: 0.58 }, 20)
+    const orbitPart: Point2D[] = []
+    for (let i = 1; i <= 32; i++) {
+      const a = Math.PI + (i / 32) * Math.PI * 2
+      orbitPart.push({ x: 0.66 + 0.12 * Math.cos(a), y: 0.58 + 0.06 * Math.sin(a) })
+    }
+    const combined = [...truckPart, ...orbitPart]
+    const canonical = await regularizeStrokeToCanonical(combined, [
+      { position: 'Truck', orientation: 'Lock' },
+      { position: 'Orbit', orientation: 'Aim', targetAnchor: { x: 0.66, y: 0.58 } },
+    ])
+    expect(canonical).toHaveLength(2)
+    expect(canonical[0].position).toBe('Truck')
+    expect(canonical[1].position).toBe('Orbit')
+    if (canonical[0].position === 'Truck') {
+      expect(canonical[0].start.y).toBeCloseTo(canonical[0].end.y, 4)
+    }
+    if (canonical[1].position === 'Orbit') {
+      expect(canonical[1].turns).toBeGreaterThanOrEqual(0.75)
+      expect(sampleCanonicalSegment(canonical[1]).length).toBeGreaterThan(20)
+    }
+  })
+
+  it('snaps a Follow stroke toward a bright horizontal road band in the image field', () => {
+    const width = 64
+    const height = 64
+    const rgb = new Uint8ClampedArray(width * height * 4)
+    const grad = new Float32Array(width * height)
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = y * width + x
+        const onRoad = Math.abs(y - 32) <= 3
+        const val = onRoad ? 220 : 40
+        rgb[idx * 4] = val
+        rgb[idx * 4 + 1] = val
+        rgb[idx * 4 + 2] = val
+        rgb[idx * 4 + 3] = 255
+        grad[idx] = Math.abs(y - 32) === 3 ? 0.6 : 0.02
+      }
+    }
+    const field: ImageField = { width, height, rgb, grad }
+    // User draws slightly below the road center (y = 0.525 instead of 0.5)
+    const rough = line({ x: 0.1, y: 0.5 }, { x: 0.9, y: 0.5 }, 16).map((p, i) => ({
+      x: p.x,
+      y: i > 0 && i < 15 ? 0.525 : p.y,
+    }))
+    const anchors = snapFollowToImage(rough, field)
+    expect(anchors.length).toBeGreaterThanOrEqual(3)
+    expect(anchors.length).toBeLessThanOrEqual(5)
+    const midAnchor = anchors[Math.floor(anchors.length / 2)]
+    expect(Math.abs(midAnchor.y - 0.5)).toBeLessThan(0.025)
+  })
+
+  it('keeps all segments strictly C0-connected after dragging any segment or Orbit', () => {
+    const proto = getPrototypeById('paris-winter-street').canonical
+    // Drag segment 2 (Follow) end or segment 3 (Weave) end or segment 4 (Orbit) center
+    const moved = [...proto]
+    if (moved[3].position === 'Orbit') {
+      moved[3] = { ...moved[3], turns: 3.0, rise: 0.2, center: { x: 0.55, y: 0.7 } }
+    }
+    const synced = syncAdjacentJunctions(moved, 3)
+    for (let i = 0; i < synced.length - 1; i++) {
+      const a = segmentEndpoints(synced[i]).end
+      const b = segmentEndpoints(synced[i + 1]).start
+      expect(dist(a, b)).toBeLessThan(1e-4)
+    }
   })
 })

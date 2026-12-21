@@ -5,11 +5,14 @@ import CanvasStage from './components/CanvasStage.vue'
 import Toolbar from './components/Toolbar.vue'
 import TopBar from './components/TopBar.vue'
 import { fitBezier } from './domain/bezier'
+import { cloneCanonical, parsePureIntents, syncAdjacentJunctions } from './domain/canonical'
 import { compositePng } from './domain/composite'
 import DevPanel from './components/DevPanel.vue'
-import { inferPure, inferStroke, type InferExchange } from './domain/infer'
+import { inferPure, inferStroke, LOCAL_MODEL_ID, MODEL_OPTIONS, type InferExchange } from './domain/infer'
+import { convertCanonicalPosition, regularizeStrokeToCanonical } from './domain/regularize'
 import { smoothStroke } from './domain/smooth'
-import type { InferMode, Point2D, ToolMode } from './domain/types'
+import type { CanonicalSegment, InferMode, Point2D, PositionType, ToolMode } from './domain/types'
+import { PROTOTYPE_ENABLED, runPrototypeInfer, type PrototypeChoice } from './experiment/prototype'
 
 interface Slide extends SlideAsset {
   file: Blob
@@ -26,7 +29,10 @@ const error = ref<string | null>(null)
 const clearing = ref(false)
 const zoom = ref(1)
 const tool = ref<ToolMode>('draw')
-const inferMode = ref<InferMode>('interactive')
+const inferMode = ref<InferMode>(PROTOTYPE_ENABLED ? 'prototype' : 'pure')
+const prototypeId = ref<PrototypeChoice>('auto')
+const model = ref<string>(MODEL_OPTIONS.length > 1 ? MODEL_OPTIONS[1].id : LOCAL_MODEL_ID)
+const thinking = ref(false)
 const fileEl = ref<HTMLInputElement | null>(null)
 const active = computed(() => slides.value.find((slide) => slide.id === activeId.value) ?? null)
 
@@ -42,6 +48,7 @@ function resetActiveDrawing() {
   slide.knots = null
   slide.spans = null
   slide.segments = null
+  slide.canonical = null
 }
 
 function clearStroke() {
@@ -83,6 +90,7 @@ function addFiles(files: File[]) {
       knots: null,
       spans: null,
       segments: null,
+      canonical: null,
     }
     slides.value.push(slide)
     activeId.value = slide.id
@@ -105,6 +113,7 @@ function duplicateSlide(source: Slide) {
       ...segment,
       targetAnchor: segment.targetAnchor ? { ...segment.targetAnchor } : undefined,
     })) ?? null,
+    canonical: cloneCanonical(source.canonical),
   }
   const index = slides.value.findIndex((slide) => slide.id === source.id)
   slides.value.splice(index + 1, 0, copy)
@@ -185,14 +194,30 @@ function onCommit(points: Point2D[]) {
   slide.knots = fitted.knots
   slide.spans = fitted.spans
   slide.segments = null
+  slide.canonical = null
   error.value = null
+}
+
+function onUpdateCanonical(next: CanonicalSegment[]) {
+  const slide = active.value
+  if (!slide) return
+  slide.canonical = next
+}
+
+async function onChangePosition(payload: { index: number; position: PositionType }) {
+  const slide = active.value
+  if (!slide?.canonical || !slide.canonical[payload.index]) return
+  const updated = await convertCanonicalPosition(slide.canonical[payload.index], payload.position, slide.file)
+  const next = [...slide.canonical]
+  next[payload.index] = updated
+  slide.canonical = syncAdjacentJunctions(next, payload.index)
 }
 
 async function exportPng(copy: boolean) {
   const slide = active.value
   if (!slide) return
   try {
-    const blob = await compositePng(slide.file, slide.stroke, slide.spans, slide.segments)
+    const blob = await compositePng(slide.file, slide.stroke, slide.spans, slide.segments, slide.canonical)
     if (copy) {
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
       return
@@ -217,22 +242,39 @@ async function infer() {
   const slideId = slide.id
   const controller = new AbortController()
   pending = controller
-  const timeout = window.setTimeout(() => controller.abort(), 120_000)
+  const timeoutMs = model.value !== LOCAL_MODEL_ID && thinking.value ? 300_000 : 120_000
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs)
   loading.value = true
   error.value = null
-  if (mode === 'interactive') slide.segments = null
+  slide.segments = null
+  slide.canonical = null
   try {
-    if (mode === 'pure') {
-      const result = await inferPure(slide.file, slide.stroke, controller.signal)
+    if (PROTOTYPE_ENABLED && mode === 'prototype') {
+      const result = await runPrototypeInfer(slide.file, slide.stroke, prototypeId.value)
       if (current !== requestId) return
-      exchange.value = result.exchange
-      devCollapsed.value = false
-    } else {
-      const result = await inferStroke(slide.file, slide.spans ?? [], slide.stroke, controller.signal)
-      if (current !== requestId) return
-      exchange.value = result.exchange
       const target = slides.value.find((item) => item.id === slideId)
-      if (target) target.segments = result.segments
+      if (target) target.canonical = result.canonical
+      exchange.value = result.exchange
+    } else if (mode === 'pure') {
+      const result = await inferPure(slide.file, slide.stroke, controller.signal, model.value, thinking.value)
+      if (current !== requestId) return
+      exchange.value = result.exchange
+      const intents = parsePureIntents(result.data)
+      const canonical = await regularizeStrokeToCanonical(slide.stroke, intents, slide.file)
+      if (current !== requestId) return
+      const target = slides.value.find((item) => item.id === slideId)
+      if (target) target.canonical = canonical
+    } else {
+      const result = await inferStroke(slide.file, slide.spans ?? [], slide.stroke, controller.signal, model.value, thinking.value)
+      if (current !== requestId) return
+      exchange.value = result.exchange
+      const canonical = await regularizeStrokeToCanonical(slide.stroke, result.segments, slide.file)
+      if (current !== requestId) return
+      const target = slides.value.find((item) => item.id === slideId)
+      if (target) {
+        target.segments = result.segments
+        target.canonical = canonical
+      }
     }
   } catch (caught) {
     if (current !== requestId) return
@@ -281,6 +323,7 @@ onBeforeUnmount(() => {
           :stroke="active?.stroke ?? null"
           :spans="active?.spans ?? null"
           :segments="active?.segments ?? null"
+          :canonical="active?.canonical ?? null"
           :loading="loading"
           :error="error"
           :clearing="clearing"
@@ -288,16 +331,25 @@ onBeforeUnmount(() => {
           @request-import="fileEl?.click()"
           @import-file="addFiles([$event])"
           @commit="onCommit"
+          @update-canonical="onUpdateCanonical"
+          @change-position="onChangePosition"
           @zoom="zoom = $event"
         />
         <Toolbar
           :tool="tool"
           :infer-mode="inferMode"
+          :prototype-id="prototypeId"
+          :model="model"
+          :models="MODEL_OPTIONS"
+          :thinking="thinking"
           :can-clear="!!active?.stroke"
-          :can-infer="!!active?.stroke && (inferMode === 'pure' || !!active?.knots) && !loading && !clearing"
+          :can-infer="!!active?.stroke && (inferMode !== 'interactive' || !!active?.knots) && !loading && !clearing"
           :can-export="!!active"
           @tool="tool = $event"
           @infer-mode="inferMode = $event"
+          @prototype-id="prototypeId = $event"
+          @model="model = $event"
+          @thinking="thinking = $event"
           @infer="infer"
           @export="exportPng(false)"
           @copy-image="exportPng(true)"

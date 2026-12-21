@@ -42,7 +42,7 @@
 - `Truck`：平行于画面的水平移动。
 - `Pedestal`：平行于画面的垂直移动。
 - `Orbit`：绕单一主体的弧线、闭环或螺旋。
-- `Path Follow`：贴着场景里已有的连续引导线走。
+- `Follow`：贴着场景里已有的连续引导线走。
 - `Weave`：穿过孔洞、拱门、缝隙，或在障碍之间 S 形穿行。
 
 ## Orientation（3 选 1）
@@ -54,9 +54,9 @@
 
 # Legal Combinations（合法组合）
 禁止合法组合以外的搭配：
-- `Orbit`：仅 `Aim`
+- `Orbit`：`Aim`、`Forward`
 - `Weave`：`Aim`、`Lock`、`Forward`
-- `Path Follow`：`Forward`、`Aim`
+- `Follow`：`Forward`、`Aim`
 - `Dolly`：`Aim`、`Lock`、`Forward`
 - `Truck`：`Aim`、`Lock`
 - `Pedestal`：`Aim`、`Lock`

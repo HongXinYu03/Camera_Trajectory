@@ -1,4 +1,5 @@
-import type { MotionSegment, Point2D } from './types'
+import { POSITION_META, sampleCanonicalSegment, sampleOrbitSplit } from './canonical'
+import type { CanonicalSegment, MotionSegment, Point2D } from './types'
 
 const segmentColors = ['#3B6E8C', '#B86A45', '#3E7C6F', '#7B5B8C', '#A3843A', '#4E6E8C']
 
@@ -27,6 +28,7 @@ export async function compositePng(
   stroke: Point2D[] | null,
   spans: Point2D[][] | null,
   segments: MotionSegment[] | null,
+  canonical: CanonicalSegment[] | null = null,
 ): Promise<Blob> {
   const bitmap = await createImageBitmap(image)
   const canvas = document.createElement('canvas')
@@ -35,10 +37,53 @@ export async function compositePng(
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('Could not export the image')
   ctx.drawImage(bitmap, 0, 0)
-  ctx.lineWidth = Math.max(bitmap.width, bitmap.height) * 0.0045
+  const baseWidth = Math.max(bitmap.width, bitmap.height) * 0.0046
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
-  if (segments?.length) {
+  if (canonical?.length) {
+    canonical.forEach((seg) => {
+      const color = POSITION_META[seg.position].color
+      if (seg.position === 'Orbit') {
+        const split = sampleOrbitSplit(seg)
+        for (const pts of split.back) {
+          ctx.beginPath()
+          trace(ctx, pts, bitmap.width, bitmap.height)
+          ctx.setLineDash([])
+          ctx.lineWidth = baseWidth * 1.6
+          ctx.strokeStyle = 'rgba(255,255,255,0.72)'
+          ctx.stroke()
+          ctx.setLineDash([baseWidth * 1.8, baseWidth * 1.4])
+          ctx.lineWidth = baseWidth * 0.85
+          ctx.strokeStyle = color
+          ctx.stroke()
+        }
+        ctx.setLineDash([])
+        for (const pts of split.front) {
+          ctx.beginPath()
+          trace(ctx, pts, bitmap.width, bitmap.height)
+          ctx.lineWidth = baseWidth * 1.9
+          ctx.strokeStyle = 'rgba(255,255,255,0.85)'
+          ctx.stroke()
+          ctx.lineWidth = baseWidth * 1.1
+          ctx.strokeStyle = color
+          ctx.stroke()
+        }
+      } else {
+        const pts = sampleCanonicalSegment(seg)
+        if (pts.length < 2) return
+        ctx.setLineDash([])
+        ctx.beginPath()
+        trace(ctx, pts, bitmap.width, bitmap.height)
+        ctx.lineWidth = baseWidth * 1.9
+        ctx.strokeStyle = 'rgba(255,255,255,0.84)'
+        ctx.stroke()
+        ctx.lineWidth = baseWidth * 1.05
+        ctx.strokeStyle = color
+        ctx.stroke()
+      }
+    })
+  } else if (segments?.length) {
+    ctx.lineWidth = baseWidth
     segments.forEach((segment, index) => {
       const points = segmentPoints(spans, segment)
       if (points.length < 2) return
@@ -48,6 +93,7 @@ export async function compositePng(
       ctx.stroke()
     })
   } else if (stroke && stroke.length >= 2) {
+    ctx.lineWidth = baseWidth
     ctx.beginPath()
     trace(ctx, stroke, bitmap.width, bitmap.height)
     ctx.strokeStyle = '#E23B3B'

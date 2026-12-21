@@ -4,6 +4,20 @@ import type { InferMode, MotionSegment, OrientationType, Point2D, PositionType }
 
 export const INFER_URL = 'http://175.178.152.10:5503/v1/infer'
 export const PURE_INFER_URL = 'http://175.178.152.10:5503/v1/infer/pure'
+export const API_CHAT_URL = '/api/vlm/chat/completions'
+export const LOCAL_MODEL_ID = 'qwen-vl-8b-local'
+
+export interface ModelOption {
+  id: string
+  label: string
+}
+
+const configuredApiModels: string[] = typeof __API_MODELS__ !== 'undefined' ? __API_MODELS__ : []
+
+export const MODEL_OPTIONS: ModelOption[] = [
+  { id: LOCAL_MODEL_ID, label: 'Qwen-VL-8B (Server)' },
+  ...configuredApiModels.map((id) => ({ id, label: id })),
+]
 
 const POSITIONS = new Set<PositionType>(['Dolly', 'Truck', 'Pedestal', 'Orbit', 'Path Follow', 'Weave'])
 const ALLOWED: Record<PositionType, OrientationType[]> = {
@@ -36,12 +50,13 @@ export function readSegments(body: unknown, pointCount: number): MotionSegment[]
 function readSegment(item: unknown, index: number, pointCount: number): MotionSegment {
   if (!item || typeof item !== 'object') throw new Error(`Segment ${index + 1} is unreadable`)
   const row = item as Record<string, unknown>
-  const position = row.position
+  const rawPosition = row.position === 'Follow' ? 'Path Follow' : row.position
   const orientation = row.orientation
-  if (typeof position !== 'string' || !POSITIONS.has(position as PositionType)) {
+  if (typeof rawPosition !== 'string' || !POSITIONS.has(rawPosition as PositionType)) {
     throw new Error(`Segment ${index + 1} has an unknown position`)
   }
-  const allowed = ALLOWED[position as PositionType]
+  const position = rawPosition as PositionType
+  const allowed = ALLOWED[position]
   if (typeof orientation !== 'string' || !allowed.includes(orientation as OrientationType)) {
     throw new Error(`Segment ${index + 1} has an illegal orientation`)
   }
@@ -235,10 +250,12 @@ function logImage(label: string, blob: Blob) {
 
 export interface InferExchange {
   mode: InferMode
+  model: string
   prompt: string
   composite: Blob
   segmentMap: Blob | null
   segments: { id: number }[] | null
+  reasoning?: string | null
   response: unknown
 }
 
@@ -246,6 +263,56 @@ function withExchange(message: string, exchange: InferExchange) {
   const error = new Error(message) as Error & { exchange: InferExchange }
   error.exchange = exchange
   return error
+}
+
+async function blobToApiDataUrl(blob: Blob, maxSide = 1280): Promise<string> {
+  const bitmap = await createImageBitmap(blob)
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(11, Math.round(bitmap.width * scale))
+  canvas.height = Math.max(11, Math.round(bitmap.height * scale))
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    bitmap.close()
+    throw new Error('Could not encode image')
+  }
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+  bitmap.close()
+  return canvas.toDataURL('image/jpeg', 0.85)
+}
+
+export function parseChatJson(payload: unknown): Record<string, unknown> {
+  const choice = (payload as { choices?: { message?: { content?: unknown }; finish_reason?: unknown }[] } | null)?.choices?.[0]
+  if (choice?.finish_reason === 'length') {
+    throw new Error('Inference truncated (max_tokens reached)')
+  }
+  const rawContent = choice?.message?.content
+  let text = ''
+  if (typeof rawContent === 'string') {
+    text = rawContent
+  } else if (Array.isArray(rawContent)) {
+    text = rawContent
+      .map((part) => (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string' ? (part as { text: string }).text : ''))
+      .join('')
+  }
+  const cleaned = text
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim()
+  if (!cleaned) throw new Error('Model returned empty response')
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(cleaned)
+  } catch {
+    throw new Error('Model did not return valid JSON')
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Model did not return a JSON object')
+  }
+  return parsed as Record<string, unknown>
 }
 
 async function postInfer(url: string, body: FormData, exchange: InferExchange, signal: AbortSignal): Promise<unknown> {
@@ -274,25 +341,108 @@ async function postInfer(url: string, body: FormData, exchange: InferExchange, s
   return payload
 }
 
-export async function inferStroke(image: Blob, spans: Point2D[][], curve: Point2D[], signal: AbortSignal): Promise<{ segments: MotionSegment[]; exchange: InferExchange }> {
+async function postChatInfer(
+  model: string,
+  prompt: string,
+  images: Blob[],
+  userText: string,
+  thinking: boolean,
+  exchange: InferExchange,
+  signal: AbortSignal,
+): Promise<Record<string, unknown>> {
+  const imageUrls = await Promise.all(images.map((blob) => blobToApiDataUrl(blob)))
+  const content: ({ type: 'image_url'; image_url: { url: string } } | { type: 'text'; text: string })[] = [
+    ...imageUrls.map((url) => ({ type: 'image_url' as const, image_url: { url } })),
+    { type: 'text', text: userText },
+  ]
+  let response: Response
+  try {
+    response = await fetch(API_CHAT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        temperature: 0.2,
+        max_tokens: thinking ? 8192 : 4096,
+        enable_thinking: thinking,
+        messages: [
+          { role: 'system', content: prompt },
+          { role: 'user', content },
+        ],
+      }),
+      signal,
+    })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw withExchange('Inference timed out', exchange)
+    throw withExchange('Could not reach API server', exchange)
+  }
+  const text = await response.text()
+  let payload: unknown = text
+  if (text) {
+    try {
+      payload = JSON.parse(text)
+    } catch {
+      payload = text
+    }
+  }
+  if (!response.ok) {
+    exchange.response = payload
+    const errObj = payload && typeof payload === 'object' ? (payload as { error?: { message?: unknown }; detail?: unknown }) : null
+    const message =
+      typeof errObj?.error?.message === 'string'
+        ? errObj.error.message
+        : typeof errObj?.detail === 'string'
+          ? errObj.detail
+          : `API request failed (${response.status})`
+    throw withExchange(message, exchange)
+  }
+  const reasoning = (payload as { choices?: { message?: { reasoning_content?: unknown } }[] } | null)?.choices?.[0]?.message?.reasoning_content
+  if (typeof reasoning === 'string' && reasoning.trim()) {
+    exchange.reasoning = reasoning.trim()
+  }
+  try {
+    const parsed = parseChatJson(payload)
+    exchange.response = parsed
+    console.log(`${model} output`, parsed)
+    return parsed
+  } catch (error) {
+    exchange.response = payload
+    throw withExchange(error instanceof Error ? error.message : 'Inference failed', exchange)
+  }
+}
+
+export async function inferStroke(
+  image: Blob,
+  spans: Point2D[][],
+  curve: Point2D[],
+  signal: AbortSignal,
+  model = LOCAL_MODEL_ID,
+  thinking = false,
+): Promise<{ segments: MotionSegment[]; exchange: InferExchange }> {
   const { composite, segmentMap } = await requestImages(image, curve, spans)
   const prompt = systemPrompt.trim()
   const pieces = spans.map((_, id) => ({ id }))
-  const exchange: InferExchange = { mode: 'interactive', prompt, composite, segmentMap, segments: pieces, response: null }
-  const body = new FormData()
-  body.append('image', image, 'image.png')
-  body.append('composite', composite, 'composite.png')
-  body.append('segmentMap', segmentMap, 'segments.png')
-  body.append('segments', JSON.stringify(pieces))
-  body.append('prompt', prompt)
-  console.group('Qwen request (interactive)')
+  const exchange: InferExchange = { mode: 'interactive', model, prompt, composite, segmentMap, segments: pieces, response: null }
+  console.group(`Infer request (interactive · ${model})`)
   logImage('image', image)
   logImage('composite', composite)
   logImage('segmentMap', segmentMap)
   console.log('segments', pieces)
   console.log('prompt', prompt)
   console.groupEnd()
-  const payload = await postInfer(INFER_URL, body, exchange, signal)
+  let payload: unknown
+  if (model === LOCAL_MODEL_ID) {
+    const body = new FormData()
+    body.append('image', image, 'image.png')
+    body.append('composite', composite, 'composite.png')
+    body.append('segmentMap', segmentMap, 'segments.png')
+    body.append('segments', JSON.stringify(pieces))
+    body.append('prompt', prompt)
+    payload = await postInfer(INFER_URL, body, exchange, signal)
+  } else {
+    const userText = `小段编号共 ${pieces.length} 段（0 到 ${pieces.length - 1}）：${JSON.stringify(pieces)}。请根据输入的三张图像，按要求只输出 JSON。`
+    payload = await postChatInfer(model, prompt, [image, composite, segmentMap], userText, thinking, exchange, signal)
+  }
   try {
     return { segments: readSegments(payload, spans.length), exchange }
   } catch (error) {
@@ -300,22 +450,32 @@ export async function inferStroke(image: Blob, spans: Point2D[][], curve: Point2
   }
 }
 
-export async function inferPure(image: Blob, curve: Point2D[], signal: AbortSignal): Promise<{ data: Record<string, unknown>; exchange: InferExchange }> {
+export async function inferPure(
+  image: Blob,
+  curve: Point2D[],
+  signal: AbortSignal,
+  model = LOCAL_MODEL_ID,
+  thinking = false,
+): Promise<{ data: Record<string, unknown>; exchange: InferExchange }> {
   const composite = await renderComposite(image, curve)
   const prompt = purePrompt.trim()
-  const exchange: InferExchange = { mode: 'pure', prompt, composite, segmentMap: null, segments: null, response: null }
-  const body = new FormData()
-  body.append('image', image, 'image.png')
-  body.append('composite', composite, 'composite.png')
-  body.append('prompt', prompt)
-  console.group('Qwen request (pure)')
+  const exchange: InferExchange = { mode: 'pure', model, prompt, composite, segmentMap: null, segments: null, response: null }
+  console.group(`Infer request (pure · ${model})`)
   logImage('image', image)
   logImage('composite', composite)
   console.log('prompt', prompt)
   console.groupEnd()
-  const payload = await postInfer(PURE_INFER_URL, body, exchange, signal)
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw withExchange('Inference returned invalid JSON', exchange)
+  if (model === LOCAL_MODEL_ID) {
+    const body = new FormData()
+    body.append('image', image, 'image.png')
+    body.append('composite', composite, 'composite.png')
+    body.append('prompt', prompt)
+    const payload = await postInfer(PURE_INFER_URL, body, exchange, signal)
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw withExchange('Inference returned invalid JSON', exchange)
+    }
+    return { data: payload as Record<string, unknown>, exchange }
   }
-  return { data: payload as Record<string, unknown>, exchange }
+  const data = await postChatInfer(model, prompt, [image, composite], '请根据输入的两张图像，按要求只输出 JSON。', thinking, exchange, signal)
+  return { data, exchange }
 }
