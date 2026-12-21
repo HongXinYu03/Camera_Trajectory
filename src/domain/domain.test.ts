@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseChatJson, readSegments } from './infer'
-import { parsePureIntents, sampleCanonicalSegment, segmentEndpoints, syncAdjacentJunctions } from './canonical'
+import { parsePureIntents, sampleCanonicalSegment, segmentEndpoints, slideOrbitEndpoint, syncAdjacentJunctions } from './canonical'
 import { getPrototypeById } from '../experiment/prototype'
 import { regularizeStrokeToCanonical, snapFollowToImage, type ImageField } from './regularize'
 import { fitBezier, samplePen } from './bezier'
@@ -205,6 +205,59 @@ describe('smooth stroke', () => {
       const a = segmentEndpoints(synced[i]).end
       const b = segmentEndpoints(synced[i + 1]).start
       expect(dist(a, b)).toBeLessThan(1e-4)
+    }
+  })
+
+  it('slides helical Orbit start junction along the spiral without moving the lamppost axis or top', () => {
+    const proto = getPrototypeById('paris-winter-street').canonical
+    const lamp = proto[3]
+    expect(lamp.position).toBe('Orbit')
+    if (lamp.position !== 'Orbit') return
+    const origX = lamp.center.x
+    const origTop = segmentEndpoints(lamp).end
+    const nextLampRaw = slideOrbitEndpoint(lamp, 'start', { x: lamp.center.x, y: lamp.center.y - 0.04 })
+    const slid = syncAdjacentJunctions([proto[0], proto[1], proto[2], nextLampRaw], 3)
+    const nextLamp = slid[3]
+    expect(nextLamp.position).toBe('Orbit')
+    if (nextLamp.position === 'Orbit') {
+      expect(nextLamp.center.x).toBeCloseTo(origX, 5)
+      expect(segmentEndpoints(nextLamp).end.x).toBeCloseTo(origTop.x, 4)
+      expect(segmentEndpoints(nextLamp).end.y).toBeCloseTo(origTop.y, 4)
+      expect(dist(segmentEndpoints(slid[2]).end, segmentEndpoints(nextLamp).start)).toBeLessThan(1e-4)
+    }
+  })
+
+  it('keeps Dolly strictly connected across different depths while preserving Truck horizontal invariant', () => {
+    const proto = getPrototypeById('paris-winter-street').canonical
+    const lamp = proto[3]
+    if (lamp.position !== 'Orbit') return
+    const tallerLamp = { ...lamp, turns: 1.64, rise: 0.11, rx: 0.055 }
+
+    // Dolly freely connects both Follow rail and Orbit helix across different heights/depths
+    const dolly = {
+      id: proto[2].id,
+      position: 'Dolly' as const,
+      orientation: 'Forward' as const,
+      start: segmentEndpoints(proto[1]).end,
+      end: segmentEndpoints(proto[3]).start,
+      rawSubStroke: proto[2].rawSubStroke,
+    }
+    const syncedDolly = syncAdjacentJunctions([proto[0], proto[1], dolly, tallerLamp], 3)
+    expect(dist(segmentEndpoints(syncedDolly[1]).end, segmentEndpoints(syncedDolly[2]).start)).toBeLessThan(1e-4)
+    expect(dist(segmentEndpoints(syncedDolly[2]).end, segmentEndpoints(syncedDolly[3]).start)).toBeLessThan(1e-4)
+
+    // Truck strictly preserves its horizontal invariant (start.y === end.y)
+    const truck = {
+      id: proto[2].id,
+      position: 'Truck' as const,
+      orientation: 'Lock' as const,
+      start: segmentEndpoints(proto[1]).end,
+      end: segmentEndpoints(proto[3]).start,
+      rawSubStroke: proto[2].rawSubStroke,
+    }
+    const syncedTruck = syncAdjacentJunctions([proto[0], proto[1], truck, tallerLamp], 3)
+    if (syncedTruck[2].position === 'Truck') {
+      expect(syncedTruck[2].start.y).toBeCloseTo(syncedTruck[2].end.y, 5)
     }
   })
 })

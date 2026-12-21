@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { PanelLeft, Trash2 } from 'lucide-vue-next'
-import { POSITION_META, sampleCanonicalSegment } from '../domain/canonical'
+import { POSITION_META, sampleCanonicalSegment, segmentTransitionBridge } from '../domain/canonical'
 import type { CanonicalSegment, MotionSegment, Point2D } from '../domain/types'
 
 export interface SlideAsset {
@@ -61,6 +61,17 @@ function segmentPath(slide: SlideAsset, segment: MotionSegment) {
           </button>
           <svg v-if="slide.stroke" viewBox="0 0 1 1" preserveAspectRatio="none">
             <template v-if="slide.canonical?.length">
+              <template v-for="(seg, idx) in slide.canonical" :key="`b-${seg.id}`">
+                <path
+                  v-if="idx < slide.canonical.length - 1 && segmentTransitionBridge(seg, slide.canonical[idx + 1])"
+                  :d="path(segmentTransitionBridge(seg, slide.canonical[idx + 1])!)"
+                  fill="none"
+                  :stroke="POSITION_META[slide.canonical[idx + 1].position].color"
+                  stroke-width="0.011"
+                  stroke-dasharray="0.02 0.014"
+                  stroke-linecap="round"
+                />
+              </template>
               <path
                 v-for="seg in slide.canonical"
                 :key="seg.id"

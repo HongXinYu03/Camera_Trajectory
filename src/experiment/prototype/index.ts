@@ -1,4 +1,4 @@
-import { orbitPointAt, sampleCanonicalSegment } from '../../domain/canonical'
+import { orbitPointAt, sampleCanonicalSegment, segmentEndpoints } from '../../domain/canonical'
 import { renderComposite, type InferExchange } from '../../domain/infer'
 import { regularizeStrokeToCanonical } from '../../domain/regularize'
 import type { CanonicalOrbit, CanonicalSegment, Point2D } from '../../domain/types'
@@ -36,31 +36,48 @@ function buildParisWinterCanonical(): CanonicalSegment[] {
     center: { x: 0.185, y: 0.875 },
     rx: 0.082,
     ry: 0.028,
-    startAngle: 0.65,
-    turns: 1.0,
+    startAngle: Math.PI,
+    turns: 1.25,
     rise: 0,
-    clockwise: true,
+    clockwise: false,
+    descending: true,
     rawSubStroke: [],
   }
   const j1 = orbitPointAt(seg1, 1)
   seg1.rawSubStroke = sampleCanonicalSegment(seg1)
 
-  const j2: Point2D = { x: 0.795, y: 0.762 }
+  // Strict stone curb edge (马路牙子) around the central snowy traffic island
+  const fullCurbRail: Point2D[] = [
+    { x: 0.145, y: 0.836 },
+    { x: 0.245, y: 0.855 },
+    { x: 0.39, y: 0.861 },
+    { x: 0.56, y: 0.856 },
+    { x: 0.72, y: 0.838 },
+    { x: 0.812, y: 0.802 },
+    { x: 0.812, y: 0.766 },
+    { x: 0.745, y: 0.74 },
+    { x: 0.64, y: 0.726 },
+  ]
   const seg2: CanonicalSegment = {
     id: 'proto-paris-2',
     position: 'Path Follow',
     orientation: 'Forward',
     targetSubject: '马路边缘',
-    anchors: [
-      j1,
-      { x: 0.44, y: 0.895 },
-      { x: 0.66, y: 0.878 },
-      { x: 0.815, y: 0.832 },
-      j2,
-    ],
+    anchors: fullCurbRail,
+    guideRail: fullCurbRail,
+    railRange: [0.11, 0.77],
+    railOffset: 0.024,
     rawSubStroke: [],
   }
   seg2.rawSubStroke = sampleCanonicalSegment(seg2)
+  const seg2Ends = segmentEndpoints(seg2)
+  // Align seg1 exit and seg3 start strictly to seg2's rail endpoints
+  seg1.center = {
+    x: seg1.center.x + (seg2Ends.start.x - j1.x),
+    y: seg1.center.y + (seg2Ends.start.y - j1.y),
+  }
+  seg1.targetAnchor = { ...seg1.center }
+  const j2 = seg2Ends.end
 
   const lampCenter: Point2D = { x: 0.508, y: 0.72 }
   const lampRx = 0.036
@@ -102,26 +119,34 @@ function buildParisWinterCanonical(): CanonicalSegment[] {
 }
 
 function buildRedVanRoadCanonical(): CanonicalSegment[] {
-  const houseCenter: Point2D = { x: 0.658, y: 0.536 }
-  const houseRx = 0.076
-  const j1: Point2D = { x: houseCenter.x - houseRx, y: houseCenter.y }
+  const fullRoadRail: Point2D[] = [
+    { x: 0.46, y: 0.93 },
+    { x: 0.37, y: 0.835 },
+    { x: 0.365, y: 0.755 },
+    { x: 0.328, y: 0.718 },
+    { x: 0.475, y: 0.668 },
+    { x: 0.605, y: 0.618 },
+    { x: 0.558, y: 0.578 },
+    { x: 0.582, y: 0.536 },
+    { x: 0.635, y: 0.525 },
+  ]
 
   const seg1: CanonicalSegment = {
     id: 'proto-van-1',
     position: 'Path Follow',
     orientation: 'Forward',
     targetSubject: '蜿蜒小路',
-    anchors: [
-      { x: 0.365, y: 0.755 },
-      { x: 0.328, y: 0.718 },
-      { x: 0.475, y: 0.668 },
-      { x: 0.605, y: 0.618 },
-      { x: 0.558, y: 0.578 },
-      j1,
-    ],
+    anchors: fullRoadRail,
+    guideRail: fullRoadRail,
+    railRange: [0.27, 0.92],
+    railOffset: 0,
     rawSubStroke: [],
   }
   seg1.rawSubStroke = sampleCanonicalSegment(seg1)
+  const j1 = segmentEndpoints(seg1).end
+
+  const houseRx = 0.076
+  const houseCenter: Point2D = { x: j1.x + houseRx, y: j1.y }
 
   const seg2: CanonicalOrbit = {
     id: 'proto-van-2',

@@ -7,7 +7,7 @@ import TopBar from './components/TopBar.vue'
 import { fitBezier } from './domain/bezier'
 import { cloneCanonical, parsePureIntents, syncAdjacentJunctions } from './domain/canonical'
 import { compositePng } from './domain/composite'
-import DevPanel from './components/DevPanel.vue'
+import DevPanel, { type RightPanelTab } from './components/DevPanel.vue'
 import { inferPure, inferStroke, LOCAL_MODEL_ID, MODEL_OPTIONS, type InferExchange } from './domain/infer'
 import { convertCanonicalPosition, regularizeStrokeToCanonical } from './domain/regularize'
 import { smoothStroke } from './domain/smooth'
@@ -22,7 +22,9 @@ interface Slide extends SlideAsset {
 const slides = ref<Slide[]>([])
 const activeId = ref<string | null>(null)
 const panelCollapsed = ref(false)
-const devCollapsed = ref(false)
+const devCollapsed = ref(true)
+const rightTab = ref<RightPanelTab>('properties')
+const selectedIndex = ref<number | null>(null)
 const exchange = ref<InferExchange | null>(null)
 const loading = ref(false)
 const error = ref<string | null>(null)
@@ -49,6 +51,8 @@ function resetActiveDrawing() {
   slide.spans = null
   slide.segments = null
   slide.canonical = null
+  selectedIndex.value = null
+  if (tool.value === 'edit') tool.value = 'draw'
 }
 
 function clearStroke() {
@@ -94,6 +98,7 @@ function addFiles(files: File[]) {
     }
     slides.value.push(slide)
     activeId.value = slide.id
+    if (tool.value === 'edit') tool.value = 'draw'
   }
 }
 
@@ -155,10 +160,47 @@ function removeSlide(id: string) {
   if (activeId.value === id) activeId.value = slides.value[index]?.id ?? slides.value[index - 1]?.id ?? null
 }
 
+function setTool(nextTool: ToolMode) {
+  tool.value = nextTool
+  if (nextTool === 'edit' && active.value?.canonical?.length) {
+    rightTab.value = 'properties'
+    devCollapsed.value = false
+    if (selectedIndex.value === null) selectedIndex.value = 0
+  }
+}
+
+function onSelectSegment(index: number | null) {
+  selectedIndex.value = index
+  if (index !== null && active.value?.canonical?.length) {
+    if (tool.value !== 'edit') tool.value = 'edit'
+    rightTab.value = 'properties'
+    devCollapsed.value = false
+  }
+}
+
 function onKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Backspace' && event.key !== 'Delete') return
   const target = event.target as HTMLElement
-  if (target.closest('input, textarea')) return
+  if (target.closest('input, textarea, select')) return
+  if (!event.metaKey && !event.ctrlKey && !event.altKey) {
+    const key = event.key.toLowerCase()
+    if (key === 'v' && active.value?.canonical?.length) {
+      setTool('edit')
+      return
+    }
+    if (key === 'd') {
+      setTool('draw')
+      return
+    }
+    if (key === 'p') {
+      setTool('pen')
+      return
+    }
+    if (key === 'h') {
+      setTool('hand')
+      return
+    }
+  }
+  if (event.key !== 'Backspace' && event.key !== 'Delete') return
   if (!activeId.value) return
   event.preventDefault()
   removeSlide(activeId.value)
@@ -170,6 +212,9 @@ function selectSlide(id: string) {
   loading.value = false
   error.value = null
   activeId.value = id
+  selectedIndex.value = null
+  const nextSlide = slides.value.find((s) => s.id === id)
+  if (tool.value === 'edit' && !nextSlide?.canonical?.length) tool.value = 'draw'
 }
 
 function onFileChange(event: Event) {
@@ -253,7 +298,11 @@ async function infer() {
       const result = await runPrototypeInfer(slide.file, slide.stroke, prototypeId.value)
       if (current !== requestId) return
       const target = slides.value.find((item) => item.id === slideId)
-      if (target) target.canonical = result.canonical
+      if (target) {
+        target.canonical = result.canonical
+        selectedIndex.value = 0
+        setTool('edit')
+      }
       exchange.value = result.exchange
     } else if (mode === 'pure') {
       const result = await inferPure(slide.file, slide.stroke, controller.signal, model.value, thinking.value)
@@ -263,7 +312,11 @@ async function infer() {
       const canonical = await regularizeStrokeToCanonical(slide.stroke, intents, slide.file)
       if (current !== requestId) return
       const target = slides.value.find((item) => item.id === slideId)
-      if (target) target.canonical = canonical
+      if (target) {
+        target.canonical = canonical
+        selectedIndex.value = 0
+        setTool('edit')
+      }
     } else {
       const result = await inferStroke(slide.file, slide.spans ?? [], slide.stroke, controller.signal, model.value, thinking.value)
       if (current !== requestId) return
@@ -274,6 +327,8 @@ async function infer() {
       if (target) {
         target.segments = result.segments
         target.canonical = canonical
+        selectedIndex.value = 0
+        setTool('edit')
       }
     }
   } catch (caught) {
@@ -324,6 +379,7 @@ onBeforeUnmount(() => {
           :spans="active?.spans ?? null"
           :segments="active?.segments ?? null"
           :canonical="active?.canonical ?? null"
+          :selected-index="selectedIndex"
           :loading="loading"
           :error="error"
           :clearing="clearing"
@@ -332,7 +388,7 @@ onBeforeUnmount(() => {
           @import-file="addFiles([$event])"
           @commit="onCommit"
           @update-canonical="onUpdateCanonical"
-          @change-position="onChangePosition"
+          @select-segment="onSelectSegment"
           @zoom="zoom = $event"
         />
         <Toolbar
@@ -342,10 +398,11 @@ onBeforeUnmount(() => {
           :model="model"
           :models="MODEL_OPTIONS"
           :thinking="thinking"
+          :can-edit="!!active?.canonical?.length"
           :can-clear="!!active?.stroke"
           :can-infer="!!active?.stroke && (inferMode !== 'interactive' || !!active?.knots) && !loading && !clearing"
           :can-export="!!active"
-          @tool="tool = $event"
+          @tool="setTool"
           @infer-mode="inferMode = $event"
           @prototype-id="prototypeId = $event"
           @model="model = $event"
@@ -356,7 +413,19 @@ onBeforeUnmount(() => {
           @clear="clearStroke"
         />
       </div>
-      <DevPanel :collapsed="devCollapsed" :image-url="active?.url ?? null" :exchange="exchange" @toggle="devCollapsed = !devCollapsed" />
+      <DevPanel
+        :collapsed="devCollapsed"
+        :active-tab="rightTab"
+        :image-url="active?.url ?? null"
+        :exchange="exchange"
+        :canonical="active?.canonical ?? null"
+        :selected-index="selectedIndex"
+        @toggle="devCollapsed = !devCollapsed"
+        @tab="rightTab = $event"
+        @select-segment="onSelectSegment"
+        @change-position="onChangePosition"
+        @update-canonical="onUpdateCanonical"
+      />
     </div>
   </div>
 </template>

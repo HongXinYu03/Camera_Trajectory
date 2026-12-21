@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Brain, Clipboard, Download, Hand, PenTool, Send, Spline, Trash2 } from 'lucide-vue-next'
+import { Brain, Clipboard, Download, Hand, MousePointer2, PenTool, Send, Spline, Trash2 } from 'lucide-vue-next'
 import { LOCAL_MODEL_ID, type ModelOption } from '../domain/infer'
 import type { InferMode, ToolMode } from '../domain/types'
 import { PROTOTYPE_ENABLED, PROTOTYPE_OPTIONS, type PrototypeChoice } from '../experiment/prototype'
@@ -11,6 +11,7 @@ defineProps<{
   model: string
   models: ModelOption[]
   thinking: boolean
+  canEdit: boolean
   canClear: boolean
   canInfer: boolean
   canExport: boolean
@@ -30,15 +31,19 @@ const emit = defineEmits<{
 
 <template>
   <div class="toolbar">
-    <button type="button" :class="{ active: tool === 'draw' }" @click="emit('tool', 'draw')">
+    <button type="button" :class="{ active: tool === 'draw' }" title="Draw (D)" @click="emit('tool', 'draw')">
       <Spline :size="16" :stroke-width="1.5" />
       Draw
     </button>
-    <button type="button" :class="{ active: tool === 'pen' }" @click="emit('tool', 'pen')">
+    <button type="button" :class="{ active: tool === 'pen' }" title="Pen (P)" @click="emit('tool', 'pen')">
       <PenTool :size="16" :stroke-width="1.5" />
       Pen
     </button>
-    <button type="button" :class="{ active: tool === 'hand' }" @click="emit('tool', 'hand')">
+    <button type="button" :class="{ active: tool === 'edit' }" :disabled="!canEdit" title="Edit trajectory (V)" @click="emit('tool', 'edit')">
+      <MousePointer2 :size="16" :stroke-width="1.5" />
+      Edit
+    </button>
+    <button type="button" :class="{ active: tool === 'hand' }" title="Pan (H)" @click="emit('tool', 'hand')">
       <Hand :size="16" :stroke-width="1.5" />
       Hand
     </button>

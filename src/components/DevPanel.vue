@@ -1,18 +1,32 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Check, ChevronDown, Copy, PanelRight } from 'lucide-vue-next'
+import { Check, ChevronDown, Copy, PanelRight, RotateCw } from 'lucide-vue-next'
+import { POSITION_META, POSITION_ORDER, syncAdjacentJunctions } from '../domain/canonical'
 import { LOCAL_MODEL_ID, type InferExchange } from '../domain/infer'
+import type { CanonicalSegment, PositionType } from '../domain/types'
+
+export type RightPanelTab = 'properties' | 'inspect'
 
 const props = defineProps<{
   collapsed: boolean
+  activeTab: RightPanelTab
   imageUrl: string | null
   exchange: InferExchange | null
+  canonical: CanonicalSegment[] | null
+  selectedIndex: number | null
 }>()
-const emit = defineEmits<{ toggle: [] }>()
+
+const emit = defineEmits<{
+  toggle: []
+  tab: [tab: RightPanelTab]
+  selectSegment: [index: number]
+  changePosition: [payload: { index: number; position: PositionType }]
+  updateCanonical: [segments: CanonicalSegment[]]
+}>()
 
 const compositeUrl = ref<string | null>(null)
 const segmentMapUrl = ref<string | null>(null)
-const panelWidth = ref(460)
+const panelWidth = ref(380)
 const openPrompt = ref(false)
 const openThinking = ref(false)
 const openResponse = ref(true)
@@ -36,6 +50,47 @@ watch(
   { immediate: true },
 )
 
+const selectedSegment = computed(() =>
+  props.canonical && props.selectedIndex !== null ? props.canonical[props.selectedIndex] ?? null : null,
+)
+
+function updateSelected(patcher: (seg: CanonicalSegment) => CanonicalSegment) {
+  if (!props.canonical || props.selectedIndex === null) return
+  const current = props.canonical[props.selectedIndex]
+  if (!current) return
+  const next = [...props.canonical]
+  next[props.selectedIndex] = patcher(current)
+  emit('updateCanonical', syncAdjacentJunctions(next, props.selectedIndex))
+}
+
+function setOrbitField(field: 'turns' | 'rise' | 'rx' | 'flatness' | 'clockwise', value: number | boolean) {
+  updateSelected((seg) => {
+    if (seg.position !== 'Orbit') return seg
+    if (field === 'turns' && typeof value === 'number') return { ...seg, turns: value }
+    if (field === 'rise' && typeof value === 'number') return { ...seg, rise: value }
+    if (field === 'rx' && typeof value === 'number') {
+      const ratio = seg.ry / Math.max(0.01, seg.rx)
+      return { ...seg, rx: value, ry: Math.max(0.01, Math.min(0.24, value * ratio)) }
+    }
+    if (field === 'flatness' && typeof value === 'number') {
+      return { ...seg, ry: Math.max(0.01, Math.min(0.24, seg.rx * value)) }
+    }
+    if (field === 'clockwise' && typeof value === 'boolean') return { ...seg, clockwise: value }
+    return seg
+  })
+}
+
+function setFollowField(field: 'start' | 'end' | 'offset', value: number) {
+  updateSelected((seg) => {
+    if (seg.position !== 'Path Follow') return seg
+    const [t0, t1] = seg.railRange ?? [0, 1]
+    if (field === 'start') return { ...seg, railRange: [Math.min(value, t1 - 0.05), t1] }
+    if (field === 'end') return { ...seg, railRange: [t0, Math.max(value, t0 + 0.05)] }
+    if (field === 'offset') return { ...seg, railOffset: value }
+    return seg
+  })
+}
+
 function startResize(event: PointerEvent) {
   if (props.collapsed) return
   event.preventDefault()
@@ -43,7 +98,7 @@ function startResize(event: PointerEvent) {
   const startW = panelWidth.value
   const onMove = (ev: PointerEvent) => {
     const next = startW + (startX - ev.clientX)
-    panelWidth.value = Math.min(720, Math.max(340, next))
+    panelWidth.value = Math.min(720, Math.max(320, next))
   }
   const onUp = () => {
     window.removeEventListener('pointermove', onMove)
@@ -98,24 +153,236 @@ const responseText = computed(() => {
   >
     <div v-if="!collapsed" class="dev-resizer" title="Drag to resize" @pointerdown="startResize" />
     <div class="dev-head">
-      <span v-if="!collapsed" class="dev-title">
-        Inspect
-        <span v-if="exchange" class="dev-mode">
-          {{ exchange.mode === 'prototype' ? 'Prototype' : exchange.mode === 'pure' ? 'Pure' : 'Interactive' }} · {{ exchange.model === LOCAL_MODEL_ID ? 'Qwen-8B' : exchange.model }}
-        </span>
-        <span v-if="exchange?.segments" class="dev-badge">
-          {{ exchange.segments.length }} spans
-        </span>
-      </span>
-      <button type="button" class="icon-button" aria-label="Collapse inspector" @click="emit('toggle')">
+      <div v-if="!collapsed" class="panel-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          class="panel-tab"
+          :class="{ active: activeTab === 'properties' }"
+          @click="emit('tab', 'properties')"
+        >
+          Properties
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="panel-tab"
+          :class="{ active: activeTab === 'inspect' }"
+          @click="emit('tab', 'inspect')"
+        >
+          Inspect
+        </button>
+      </div>
+      <button type="button" class="icon-button" aria-label="Toggle right panel" @click="emit('toggle')">
         <PanelRight :size="16" :stroke-width="1.5" />
       </button>
     </div>
 
-    <div v-if="!collapsed" class="dev-body">
+    <!-- TAB 1: PROPERTIES (Trajectory Segments & Proxy Controls) -->
+    <div v-if="!collapsed && activeTab === 'properties'" class="dev-body">
+      <p v-if="!canonical?.length" class="dev-empty">
+        Draw a stroke and click Infer to edit trajectory segments and proxies.
+      </p>
+      <template v-else>
+        <!-- Segment List (replaces obstructing canvas badges) -->
+        <section class="prop-section">
+          <div class="prop-heading">Segments ({{ canonical.length }})</div>
+          <div class="seg-list">
+            <button
+              v-for="(seg, index) in canonical"
+              :key="seg.id"
+              type="button"
+              class="seg-row"
+              :class="{ active: selectedIndex === index }"
+              @click="emit('selectSegment', index)"
+            >
+              <span class="seg-row-dot" :style="{ background: POSITION_META[seg.position].color }" />
+              <span class="seg-row-idx">{{ index + 1 }}</span>
+              <span class="seg-row-pos">{{ POSITION_META[seg.position].label }}</span>
+              <span v-if="seg.targetSubject" class="seg-row-subj">{{ seg.targetSubject }}</span>
+              <span v-if="seg.position === 'Orbit'" class="seg-row-meta">{{ seg.turns.toFixed(2) }}×</span>
+              <span v-else-if="seg.position === 'Path Follow' && seg.railRange" class="seg-row-meta">
+                {{ Math.round((seg.railRange[1] - seg.railRange[0]) * 100) }}%
+              </span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Selected Segment Property Editor -->
+        <section v-if="selectedSegment && selectedIndex !== null" class="prop-section prop-card">
+          <div class="prop-card-head">
+            <span class="seg-row-dot" :style="{ background: POSITION_META[selectedSegment.position].color }" />
+            <strong>{{ selectedIndex + 1 }}. {{ POSITION_META[selectedSegment.position].label }}</strong>
+            <span v-if="selectedSegment.targetSubject" class="prop-proxy-tag">
+              Proxy: {{ selectedSegment.targetSubject }}
+            </span>
+          </div>
+
+          <!-- Position Type Switcher -->
+          <div class="prop-group">
+            <div class="prop-label">Motion Type</div>
+            <div class="pos-grid">
+              <button
+                v-for="pos in POSITION_ORDER"
+                :key="pos"
+                type="button"
+                class="pos-btn"
+                :class="{ active: selectedSegment.position === pos }"
+                :style="selectedSegment.position === pos ? { background: POSITION_META[pos].color, color: '#fff', borderColor: 'transparent' } : undefined"
+                @click="emit('changePosition', { index: selectedIndex, position: pos })"
+              >
+                {{ POSITION_META[pos].label }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Orbit Proxy Controls -->
+          <div v-if="selectedSegment.position === 'Orbit'" class="prop-group">
+            <div class="prop-label">Orbit Proxy</div>
+            <label class="prop-slider">
+              <span class="prop-slider-head">
+                <span>Turns (松紧圈数)</span>
+                <span class="prop-val">{{ selectedSegment.turns.toFixed(2) }}×</span>
+              </span>
+              <input
+                type="range"
+                min="0.5"
+                max="5"
+                step="0.05"
+                :value="selectedSegment.turns"
+                @input="setOrbitField('turns', Number(($event.target as HTMLInputElement).value))"
+              />
+            </label>
+            <label class="prop-slider">
+              <span class="prop-slider-head">
+                <span>Helix Height (螺旋高度)</span>
+                <span class="prop-val">{{ Math.round(selectedSegment.rise * 100) }}%</span>
+              </span>
+              <input
+                type="range"
+                min="0"
+                max="0.35"
+                step="0.005"
+                :value="selectedSegment.rise"
+                @input="setOrbitField('rise', Number(($event.target as HTMLInputElement).value))"
+              />
+            </label>
+            <label class="prop-slider">
+              <span class="prop-slider-head">
+                <span>Radius (环绕半径)</span>
+                <span class="prop-val">{{ (selectedSegment.rx * 100).toFixed(1) }}%</span>
+              </span>
+              <input
+                type="range"
+                min="0.024"
+                max="0.32"
+                step="0.002"
+                :value="selectedSegment.rx"
+                @input="setOrbitField('rx', Number(($event.target as HTMLInputElement).value))"
+              />
+            </label>
+            <label class="prop-slider">
+              <span class="prop-slider-head">
+                <span>Flatness (透视扁率)</span>
+                <span class="prop-val">{{ (selectedSegment.ry / Math.max(0.01, selectedSegment.rx)).toFixed(2) }}</span>
+              </span>
+              <input
+                type="range"
+                min="0.18"
+                max="0.95"
+                step="0.02"
+                :value="selectedSegment.ry / Math.max(0.01, selectedSegment.rx)"
+                @input="setOrbitField('flatness', Number(($event.target as HTMLInputElement).value))"
+              />
+            </label>
+            <div class="prop-row-between">
+              <span class="prop-sub">Direction</span>
+              <button
+                type="button"
+                class="prop-action-btn"
+                @click="setOrbitField('clockwise', !selectedSegment.clockwise)"
+              >
+                <RotateCw :size="13" :stroke-width="1.6" />
+                {{ selectedSegment.clockwise ? 'Clockwise' : 'Counter-CW' }}
+              </button>
+            </div>
+            <p class="prop-shortcut">
+              画布操作：拖顶调高度 · <code>Alt</code>+拖顶调松紧圈数 · 拖右调半径 · <code>Shift</code>+拖右调扁率
+            </p>
+          </div>
+
+          <!-- Follow Rail Proxy Controls -->
+          <div v-else-if="selectedSegment.position === 'Path Follow' && selectedSegment.guideRail?.length" class="prop-group">
+            <div class="prop-label">Follow Rail Proxy</div>
+            <label class="prop-slider">
+              <span class="prop-slider-head">
+                <span>Rail Start (沿轨起点)</span>
+                <span class="prop-val">{{ Math.round((selectedSegment.railRange?.[0] ?? 0) * 100) }}%</span>
+              </span>
+              <input
+                type="range"
+                min="0"
+                max="0.94"
+                step="0.01"
+                :value="selectedSegment.railRange?.[0] ?? 0"
+                @input="setFollowField('start', Number(($event.target as HTMLInputElement).value))"
+              />
+            </label>
+            <label class="prop-slider">
+              <span class="prop-slider-head">
+                <span>Rail End (沿轨终点)</span>
+                <span class="prop-val">{{ Math.round((selectedSegment.railRange?.[1] ?? 1) * 100) }}%</span>
+              </span>
+              <input
+                type="range"
+                min="0.06"
+                max="1"
+                step="0.01"
+                :value="selectedSegment.railRange?.[1] ?? 1"
+                @input="setFollowField('end', Number(($event.target as HTMLInputElement).value))"
+              />
+            </label>
+            <label class="prop-slider">
+              <span class="prop-slider-head">
+                <span>Parallel Offset (平行偏移)</span>
+                <span class="prop-val">{{ ((selectedSegment.railOffset ?? 0) * 100).toFixed(1) }}%</span>
+              </span>
+              <input
+                type="range"
+                min="-0.08"
+                max="0.08"
+                step="0.002"
+                :value="selectedSegment.railOffset ?? 0"
+                @input="setFollowField('offset', Number(($event.target as HTMLInputElement).value))"
+              />
+            </label>
+            <p class="prop-shortcut">
+              画布操作：拖首尾手柄沿高亮轨调长度 · 拖中点沿轨滑动 · <code>Alt</code>+拖中点平行偏移
+            </p>
+          </div>
+
+          <!-- Other types brief hint -->
+          <div v-else class="prop-group">
+            <p class="prop-shortcut">
+              画布操作：直接拖动该段白色手柄或交界点调整形状，按 <code>Alt</code> 可解锁自由倾角/对称幅度。
+            </p>
+          </div>
+        </section>
+      </template>
+    </div>
+
+    <!-- TAB 2: INSPECT (VLM Request / Prompt / Response) -->
+    <div v-if="!collapsed && activeTab === 'inspect'" class="dev-body">
       <p v-if="!exchange" class="dev-empty">Run Infer to capture this request.</p>
       <template v-else>
-        <!-- Input Images -->
+        <div class="inspect-meta-bar">
+          <span class="dev-mode">
+            {{ exchange.mode === 'prototype' ? 'Prototype' : exchange.mode === 'pure' ? 'Pure' : 'Interactive' }} · {{ exchange.model === LOCAL_MODEL_ID ? 'Qwen-8B' : exchange.model }}
+          </span>
+          <span v-if="exchange.segments" class="dev-badge">
+            {{ exchange.segments.length }} spans
+          </span>
+        </div>
         <section class="dev-triple" :class="{ 'dev-dual': !exchange.segmentMap }">
           <figure>
             <figcaption>Image</figcaption>
@@ -137,7 +404,6 @@ const responseText = computed(() => {
           </figure>
         </section>
 
-        <!-- Response Accordion (expanded by default, shows full text) -->
         <section class="dev-card">
           <div class="dev-accordion-head" role="button" tabindex="0" @click="openResponse = !openResponse" @keydown.enter="openResponse = !openResponse">
             <span class="dev-accordion-label">
@@ -160,7 +426,6 @@ const responseText = computed(() => {
           </div>
         </section>
 
-        <!-- Thinking Accordion (optional) -->
         <section v-if="exchange.reasoning" class="dev-card">
           <div class="dev-accordion-head" role="button" tabindex="0" @click="openThinking = !openThinking" @keydown.enter="openThinking = !openThinking">
             <span class="dev-accordion-label">
@@ -173,7 +438,6 @@ const responseText = computed(() => {
           </div>
         </section>
 
-        <!-- Prompt Accordion (collapsed by default, expands to full text) -->
         <section class="dev-card">
           <div class="dev-accordion-head" role="button" tabindex="0" @click="openPrompt = !openPrompt" @keydown.enter="openPrompt = !openPrompt">
             <span class="dev-accordion-label">

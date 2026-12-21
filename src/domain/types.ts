@@ -3,7 +3,7 @@ export interface Point2D {
   y: number
 }
 
-export type ToolMode = 'draw' | 'hand' | 'pen'
+export type ToolMode = 'draw' | 'pen' | 'edit' | 'hand'
 export type InferMode = 'prototype' | 'pure' | 'interactive'
 
 export interface PenAnchor {
@@ -70,6 +70,8 @@ export interface CanonicalOrbit extends CanonicalBase {
   turns: number
   rise: number
   clockwise: boolean
+  /** When true, spiral starts at top (t=0) and descends to base (t=1) */
+  descending?: boolean
 }
 
 export interface CanonicalWeave extends CanonicalBase {
@@ -82,6 +84,9 @@ export interface CanonicalWeave extends CanonicalBase {
 export interface CanonicalFollow extends CanonicalBase {
   position: 'Path Follow'
   anchors: Point2D[]
+  guideRail?: Point2D[]
+  railRange?: [number, number]
+  railOffset?: number
 }
 
 export type CanonicalSegment =

@@ -1,4 +1,4 @@
-import { POSITION_META, sampleCanonicalSegment, sampleOrbitSplit } from './canonical'
+import { POSITION_META, sampleCanonicalSegment, sampleOrbitSplit, segmentTransitionBridge } from './canonical'
 import type { CanonicalSegment, MotionSegment, Point2D } from './types'
 
 const segmentColors = ['#3B6E8C', '#B86A45', '#3E7C6F', '#7B5B8C', '#A3843A', '#4E6E8C']
@@ -41,6 +41,21 @@ export async function compositePng(
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
   if (canonical?.length) {
+    for (let i = 0; i < canonical.length - 1; i++) {
+      const bridge = segmentTransitionBridge(canonical[i], canonical[i + 1])
+      if (!bridge) continue
+      ctx.setLineDash([])
+      ctx.beginPath()
+      trace(ctx, bridge, bitmap.width, bitmap.height)
+      ctx.lineWidth = baseWidth * 1.8
+      ctx.strokeStyle = 'rgba(255,255,255,0.82)'
+      ctx.stroke()
+      ctx.setLineDash([baseWidth * 1.8, baseWidth * 1.1])
+      ctx.lineWidth = baseWidth * 0.9
+      ctx.strokeStyle = POSITION_META[canonical[i + 1].position].color
+      ctx.stroke()
+    }
+    ctx.setLineDash([])
     canonical.forEach((seg) => {
       const color = POSITION_META[seg.position].color
       if (seg.position === 'Orbit') {

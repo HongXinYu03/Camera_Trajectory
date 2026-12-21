@@ -436,7 +436,7 @@ export function fitCanonicalSegment(
     }
     case 'Path Follow': {
       const anchors = snapFollowToImage(safeStroke, field)
-      return { ...base, position: 'Path Follow', anchors } as CanonicalFollow
+      return { ...base, position: 'Path Follow', anchors, guideRail: anchors, railRange: [0, 1], railOffset: 0 } as CanonicalFollow
     }
   }
 }
@@ -460,7 +460,11 @@ export async function regularizeStrokeToCanonical(
     if (a.position === 'Orbit' && b.position !== 'Orbit') {
       canonical[i + 1] = moveSegmentEndpoint(b, 'start', endA)
     } else if (b.position === 'Orbit' && a.position !== 'Orbit') {
-      canonical[i] = moveSegmentEndpoint(a, 'end', startB)
+      const moved = moveSegmentEndpoint(a, 'end', startB)
+      canonical[i] =
+        i === 0 && moved.position === 'Truck'
+          ? { ...moved, start: { x: moved.start.x, y: moved.end.y } }
+          : moved
     } else if (a.position !== 'Orbit' && b.position !== 'Orbit') {
       const mid = clampPoint({ x: (endA.x + startB.x) / 2, y: (endA.y + startB.y) / 2 })
       canonical[i] = moveSegmentEndpoint(a, 'end', mid)

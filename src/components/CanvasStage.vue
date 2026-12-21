@@ -5,10 +5,13 @@ import { mirrorHandle, samplePen } from '../domain/bezier'
 import {
   moveSegmentEndpoint,
   POSITION_META,
-  POSITION_ORDER,
+  projectPointToRailT,
   sampleCanonicalSegment,
+  sampleFollowActiveRail,
+  sampleFollowRail,
   sampleOrbitSplit,
   segmentEndpoints,
+  segmentTransitionBridge,
   syncAdjacentJunctions,
 } from '../domain/canonical'
 import { clamp01, clampPoint, dist } from '../domain/smooth'
@@ -18,7 +21,6 @@ import type {
   MotionSegment,
   PenAnchor,
   Point2D,
-  PositionType,
   ToolMode,
 } from '../domain/types'
 
@@ -28,6 +30,7 @@ const props = defineProps<{
   spans: Point2D[][] | null
   segments: MotionSegment[] | null
   canonical: CanonicalSegment[] | null
+  selectedIndex: number | null
   loading: boolean
   error: string | null
   clearing: boolean
@@ -35,29 +38,19 @@ const props = defineProps<{
 }>()
 
 const barMode = ref<'off' | 'run' | 'done' | 'retract'>('off')
-const selectedIndex = ref<number | null>(null)
 let barTimer = 0
-
-watch(
-  () => props.canonical,
-  (next) => {
-    if (!next?.length) {
-      selectedIndex.value = null
-    } else if (selectedIndex.value !== null && selectedIndex.value >= next.length) {
-      selectedIndex.value = next.length - 1
-    } else if (selectedIndex.value === null && next.length === 1) {
-      selectedIndex.value = 0
-    }
-  },
-)
 
 watch(
   () => props.tool,
   (tool) => {
-    if (tool === 'pen') return
-    pen.value = []
-    penCursor.value = null
-    penPlacing.value = false
+    if (tool !== 'pen') {
+      pen.value = []
+      penCursor.value = null
+      penPlacing.value = false
+    }
+    if (tool !== 'edit') {
+      liveHud.value = null
+    }
   },
 )
 
@@ -90,7 +83,7 @@ const emit = defineEmits<{
   importFile: [file: File]
   commit: [points: Point2D[]]
   updateCanonical: [segments: CanonicalSegment[]]
-  changePosition: [payload: { index: number; position: PositionType }]
+  selectSegment: [index: number | null]
   zoom: [zoom: number]
 }>()
 
@@ -105,9 +98,18 @@ const drawing = ref<Point2D[] | null>(null)
 const pen = ref<PenAnchor[]>([])
 const penCursor = ref<Point2D | null>(null)
 const penPlacing = ref(false)
+const liveHud = ref<{ x: number; y: number; text: string } | null>(null)
 
 type HandleDrag =
-  | { kind: 'handle'; pointerId: number; segIndex: number; handle: string; anchorIndex?: number }
+  | {
+      kind: 'handle'
+      pointerId: number
+      segIndex: number
+      handle: string
+      anchorIndex?: number
+      startNorm: Point2D
+      initialSeg: CanonicalSegment
+    }
   | { kind: 'junction'; pointerId: number; leftIndex: number }
 
 type Drag =
@@ -125,7 +127,7 @@ function onKey(event: KeyboardEvent) {
       pen.value = []
       penCursor.value = null
     } else {
-      selectedIndex.value = null
+      emit('selectSegment', null)
     }
     return
   }
@@ -154,7 +156,7 @@ watch(
     natW.value = 0
     natH.value = 0
     drawing.value = null
-    selectedIndex.value = null
+    emit('selectSegment', null)
     emit('zoom', 1)
     if (!url) return
     const image = new Image()
@@ -190,9 +192,7 @@ const frame = computed(() => {
 const visible = computed(() => drawing.value ?? props.stroke)
 const strokeWidth = computed(() => Math.max(natW.value, natH.value) * 0.0046)
 const hasCanonical = computed(() => !drawing.value && !!props.canonical?.length)
-const selectedSegment = computed(() =>
-  selectedIndex.value !== null && props.canonical ? props.canonical[selectedIndex.value] ?? null : null,
-)
+const isEditing = computed(() => props.tool === 'edit' && hasCanonical.value)
 
 function eventToNorm(event: PointerEvent): Point2D | null {
   const box = frameEl.value?.getBoundingClientRect()
@@ -224,30 +224,47 @@ function finishPen() {
 }
 
 function startHandleDrag(event: PointerEvent, segIndex: number, handle: string, anchorIndex?: number) {
-  if (event.button !== 0) return
+  if (props.tool !== 'edit' || event.button !== 0 || !props.canonical?.[segIndex]) return
   event.stopPropagation()
-  selectedIndex.value = segIndex
-  drag = { kind: 'handle', pointerId: event.pointerId, segIndex, handle, anchorIndex }
+  emit('selectSegment', segIndex)
+  const norm = eventToNorm(event) ?? { x: 0.5, y: 0.5 }
+  const initialSeg = props.canonical[segIndex]
+
+  // Shift+click on Orbit top handle flips clockwise/counter-clockwise direction
+  if (event.shiftKey && initialSeg.position === 'Orbit' && handle === 'turns') {
+    const next = [...props.canonical]
+    next[segIndex] = { ...initialSeg, clockwise: !initialSeg.clockwise }
+    emit('updateCanonical', syncAdjacentJunctions(next, segIndex))
+    return
+  }
+
+  drag = {
+    kind: 'handle',
+    pointerId: event.pointerId,
+    segIndex,
+    handle,
+    anchorIndex,
+    startNorm: clampPoint(norm),
+    initialSeg,
+  }
   capture(event)
 }
 
 function startJunctionDrag(event: PointerEvent, leftIndex: number) {
-  if (event.button !== 0) return
+  if (props.tool !== 'edit' || event.button !== 0) return
   event.stopPropagation()
   drag = { kind: 'junction', pointerId: event.pointerId, leftIndex }
   capture(event)
 }
 
 function selectSegment(event: PointerEvent, index: number) {
-  if (props.tool === 'hand') return
+  if (props.tool !== 'edit') return
   event.stopPropagation()
-  selectedIndex.value = index
+  emit('selectSegment', index)
 }
 
 function onPointerDown(event: PointerEvent) {
   if (!props.imageUrl || event.button !== 0) return
-  const target = event.target as HTMLElement | null
-  if (target?.closest('.intent-pill, .seg-marker')) return
 
   const norm = eventToNorm(event)
   const onImage = norm != null && inside(norm)
@@ -261,8 +278,9 @@ function onPointerDown(event: PointerEvent) {
     capture(event)
     return
   }
-  if (selectedIndex.value !== null) {
-    selectedIndex.value = null
+  if (props.tool === 'edit') {
+    emit('selectSegment', null)
+    return
   }
   if (props.tool === 'pen') {
     lastPenClick = performance.now()
@@ -278,7 +296,7 @@ function onPointerDown(event: PointerEvent) {
   capture(event)
 }
 
-function applyHandleDrag(active: HandleDrag, norm: Point2D) {
+function applyHandleDrag(active: HandleDrag, norm: Point2D, event: PointerEvent) {
   if (!props.canonical) return
   const pt = clampPoint(norm)
   const next = [...props.canonical]
@@ -286,63 +304,190 @@ function applyHandleDrag(active: HandleDrag, norm: Point2D) {
   if (active.kind === 'junction') {
     const i = active.leftIndex
     if (!next[i] || !next[i + 1]) return
+    if (next[i + 1].position === 'Orbit') {
+      next[i + 1] = moveSegmentEndpoint(next[i + 1], 'start', pt)
+      const exactEntry = segmentEndpoints(next[i + 1]).start
+      next[i] = moveSegmentEndpoint(next[i], 'end', exactEntry)
+      const orb = next[i + 1]
+      liveHud.value = {
+        x: exactEntry.x,
+        y: exactEntry.y,
+        text: orb.position === 'Orbit' ? `沿螺旋滑动 · ${orb.turns.toFixed(2)}×` : '交界点',
+      }
+      const syncedLeft = syncAdjacentJunctions(next, i)
+      emit('updateCanonical', syncAdjacentJunctions(syncedLeft, i + 1))
+      return
+    }
+    if (next[i].position === 'Orbit') {
+      next[i] = moveSegmentEndpoint(next[i], 'end', pt)
+      const exactExit = segmentEndpoints(next[i]).end
+      next[i + 1] = moveSegmentEndpoint(next[i + 1], 'start', exactExit)
+      liveHud.value = { x: exactExit.x, y: exactExit.y, text: '沿环绕轨滑动' }
+      const syncedLeft = syncAdjacentJunctions(next, i)
+      emit('updateCanonical', syncAdjacentJunctions(syncedLeft, i + 1))
+      return
+    }
     next[i] = moveSegmentEndpoint(next[i], 'end', pt)
     next[i + 1] = moveSegmentEndpoint(next[i + 1], 'start', pt)
     const syncedLeft = syncAdjacentJunctions(next, i)
+    liveHud.value = { x: pt.x, y: pt.y, text: '交界点' }
     emit('updateCanonical', syncAdjacentJunctions(syncedLeft, i + 1))
     return
   }
 
   const seg = next[active.segIndex]
+  const init = active.initialSeg
   if (!seg) return
 
   switch (seg.position) {
     case 'Truck': {
+      const freeTilt = event.altKey
       if (active.handle === 'start') {
-        next[active.segIndex] = { ...seg, start: { x: pt.x, y: pt.y }, end: { x: seg.end.x, y: pt.y } }
+        next[active.segIndex] = {
+          ...seg,
+          start: { x: pt.x, y: pt.y },
+          end: { x: seg.end.x, y: freeTilt ? seg.end.y : pt.y },
+        }
       } else if (active.handle === 'end') {
-        next[active.segIndex] = { ...seg, start: { x: seg.start.x, y: pt.y }, end: { x: pt.x, y: pt.y } }
+        next[active.segIndex] = {
+          ...seg,
+          start: { x: seg.start.x, y: freeTilt ? seg.start.y : pt.y },
+          end: { x: pt.x, y: pt.y },
+        }
       }
+      liveHud.value = { x: pt.x, y: pt.y, text: freeTilt ? '自由倾角 (Alt)' : '水平平移' }
       break
     }
     case 'Pedestal': {
+      const freeTilt = event.altKey
       if (active.handle === 'start') {
-        next[active.segIndex] = { ...seg, start: { x: pt.x, y: pt.y }, end: { x: pt.x, y: seg.end.y } }
+        next[active.segIndex] = {
+          ...seg,
+          start: { x: pt.x, y: pt.y },
+          end: { x: freeTilt ? seg.end.x : pt.x, y: seg.end.y },
+        }
       } else if (active.handle === 'end') {
-        next[active.segIndex] = { ...seg, start: { x: pt.x, y: seg.start.y }, end: { x: pt.x, y: pt.y } }
+        next[active.segIndex] = {
+          ...seg,
+          start: { x: freeTilt ? seg.start.x : pt.x, y: seg.start.y },
+          end: { x: pt.x, y: pt.y },
+        }
       }
+      liveHud.value = { x: pt.x, y: pt.y, text: freeTilt ? '自由倾角 (Alt)' : '垂直升降' }
       break
     }
     case 'Dolly': {
       if (active.handle === 'start') next[active.segIndex] = { ...seg, start: pt }
       else if (active.handle === 'end') next[active.segIndex] = { ...seg, end: pt }
+      liveHud.value = { x: pt.x, y: pt.y, text: active.handle === 'start' ? '近端' : '远端' }
       break
     }
     case 'Orbit': {
+      const initOrbit = init.position === 'Orbit' ? init : seg
       if (active.handle === 'center') {
         next[active.segIndex] = { ...seg, center: pt, targetAnchor: pt }
+        liveHud.value = { x: pt.x, y: pt.y, text: '对齐中心' }
       } else if (active.handle === 'radius') {
-        const rx = Math.max(0.035, Math.min(0.42, Math.abs(pt.x - seg.center.x)))
-        const ry = Math.max(0.018, Math.min(0.24, Math.abs(pt.y - seg.center.y) + 0.025))
-        next[active.segIndex] = { ...seg, rx, ry }
+        if (event.shiftKey) {
+          // Shift + drag right handle vertically -> adjust perspective flatness (ry)
+          const dy = active.startNorm.y - pt.y
+          const ry = Math.max(0.01, Math.min(0.24, initOrbit.ry + dy * 0.7))
+          next[active.segIndex] = { ...seg, ry }
+          liveHud.value = { x: pt.x, y: pt.y, text: `扁率 ${(ry / Math.max(0.01, seg.rx)).toFixed(2)} (Shift)` }
+        } else {
+          // Plain horizontal drag -> adjust radius (rx) cleanly keeping aspect ratio
+          const rx = Math.max(0.024, Math.min(0.42, Math.abs(pt.x - seg.center.x)))
+          const ratio = initOrbit.ry / Math.max(0.01, initOrbit.rx)
+          const ry = Math.max(0.01, Math.min(0.24, rx * ratio))
+          next[active.segIndex] = { ...seg, rx, ry }
+          liveHud.value = { x: pt.x, y: pt.y, text: `半径 ${(rx * 100).toFixed(1)}%` }
+        }
       } else if (active.handle === 'turns') {
-        const span = Math.max(0, Math.min(0.32, seg.center.y - seg.ry - pt.y))
-        const turns = Math.max(0.5, Math.min(3.5, Math.round((0.5 + (span / 0.32) * 3) * 4) / 4))
-        next[active.segIndex] = { ...seg, rise: span, turns }
+        if (event.altKey) {
+          // Alt + vertical drag -> lock height (rise), adjust coil density / turns in place!
+          const dy = active.startNorm.y - pt.y
+          const rawTurns = initOrbit.turns + dy * 14
+          const turns = Math.max(0.5, Math.min(5.0, Math.round(rawTurns * 20) / 20))
+          next[active.segIndex] = { ...seg, turns }
+          liveHud.value = { x: pt.x, y: pt.y, text: `松紧 ${turns.toFixed(2)} 圈 (Alt)` }
+        } else {
+          // Plain vertical drag -> stretch/compress spiral height (rise), keeping turns intact like a spring
+          const span = Math.max(0, Math.min(0.36, seg.center.y - seg.ry - pt.y))
+          next[active.segIndex] = { ...seg, rise: span }
+          liveHud.value = { x: pt.x, y: pt.y, text: `高度 ${(span * 100).toFixed(0)}% · ${seg.turns.toFixed(2)}×` }
+        }
       }
       break
     }
     case 'Weave': {
-      if (active.handle === 'start') next[active.segIndex] = { ...seg, start: pt }
-      else if (active.handle === 'end') next[active.segIndex] = { ...seg, end: pt }
-      else if (active.handle === 'peak0') next[active.segIndex] = { ...seg, peaks: [pt, seg.peaks[1]] }
-      else if (active.handle === 'peak1') next[active.segIndex] = { ...seg, peaks: [seg.peaks[0], pt] }
+      const initWeave = init.position === 'Weave' ? init : seg
+      if (active.handle === 'start') {
+        next[active.segIndex] = { ...seg, start: pt }
+      } else if (active.handle === 'end') {
+        next[active.segIndex] = { ...seg, end: pt }
+      } else if (active.handle === 'peak0' || active.handle === 'peak1') {
+        if (event.altKey) {
+          // Alt + drag -> symmetric tightness scaling of both weave peaks
+          const dx = pt.x - active.startNorm.x
+          const dy = pt.y - active.startNorm.y
+          const sign = active.handle === 'peak0' ? 1 : -1
+          next[active.segIndex] = {
+            ...seg,
+            peaks: [
+              clampPoint({ x: initWeave.peaks[0].x + dx * sign, y: initWeave.peaks[0].y + dy * sign }),
+              clampPoint({ x: initWeave.peaks[1].x - dx * sign, y: initWeave.peaks[1].y - dy * sign }),
+            ],
+          }
+          liveHud.value = { x: pt.x, y: pt.y, text: '对称幅度 (Alt)' }
+        } else {
+          next[active.segIndex] =
+            active.handle === 'peak0'
+              ? { ...seg, peaks: [pt, seg.peaks[1]] }
+              : { ...seg, peaks: [seg.peaks[0], pt] }
+          liveHud.value = { x: pt.x, y: pt.y, text: '穿行波峰' }
+        }
+      }
       break
     }
     case 'Path Follow': {
-      if (active.handle === 'anchor' && typeof active.anchorIndex === 'number') {
+      if (seg.guideRail && seg.guideRail.length >= 2) {
+        const rail = sampleFollowRail(seg)
+        const [t0, t1] = seg.railRange ?? [0, 1]
+        const proj = projectPointToRailT(rail, pt)
+        if (active.handle === 'railStart') {
+          const nextT0 = Math.min(proj.t, t1 - 0.05)
+          next[active.segIndex] = { ...seg, railRange: [nextT0, t1] }
+          liveHud.value = { x: pt.x, y: pt.y, text: `沿轨 ${Math.round(nextT0 * 100)}% → ${Math.round(t1 * 100)}%` }
+        } else if (active.handle === 'railEnd') {
+          const nextT1 = Math.max(proj.t, t0 + 0.05)
+          next[active.segIndex] = { ...seg, railRange: [t0, nextT1] }
+          liveHud.value = { x: pt.x, y: pt.y, text: `沿轨 ${Math.round(t0 * 100)}% → ${Math.round(nextT1 * 100)}%` }
+        } else if (active.handle === 'railOffset') {
+          if (event.altKey) {
+            const clampedOffset = Math.max(-0.08, Math.min(0.08, proj.signedOffset))
+            next[active.segIndex] = { ...seg, railOffset: clampedOffset }
+            liveHud.value = {
+              x: pt.x,
+              y: pt.y,
+              text: `平行偏移 ${clampedOffset >= 0 ? '+' : ''}${(clampedOffset * 100).toFixed(1)}% (Alt)`,
+            }
+          } else {
+            // Plain drag on midpoint slides the entire active window [t0, t1] along the rail!
+            const initFollow = init.position === 'Path Follow' ? init : seg
+            const [it0, it1] = initFollow.railRange ?? [0, 1]
+            const startProj = projectPointToRailT(rail, active.startNorm)
+            const dt = proj.t - startProj.t
+            const span = it1 - it0
+            const nextT0 = Math.max(0, Math.min(1 - span, it0 + dt))
+            const nextT1 = nextT0 + span
+            next[active.segIndex] = { ...seg, railRange: [nextT0, nextT1] }
+            liveHud.value = { x: pt.x, y: pt.y, text: `沿轨滑动 ${Math.round(nextT0 * 100)}% → ${Math.round(nextT1 * 100)}%` }
+          }
+        }
+      } else if (active.handle === 'anchor' && typeof active.anchorIndex === 'number') {
         const anchors = seg.anchors.map((a, idx) => (idx === active.anchorIndex ? pt : a))
         next[active.segIndex] = { ...seg, anchors }
+        liveHud.value = { x: pt.x, y: pt.y, text: `路点 ${active.anchorIndex + 1}` }
       }
       break
     }
@@ -361,7 +506,7 @@ function onPointerMove(event: PointerEvent) {
 
   if (active.kind === 'handle' || active.kind === 'junction') {
     const norm = eventToNorm(event)
-    if (norm) applyHandleDrag(active, norm)
+    if (norm) applyHandleDrag(active, norm, event)
     return
   }
   if (active.kind === 'pen') {
@@ -394,6 +539,7 @@ function onPointerMove(event: PointerEvent) {
 function onPointerUp(event: PointerEvent) {
   if (!drag || drag.pointerId !== event.pointerId) return
   if (drag.kind === 'pen') penPlacing.value = false
+  if (drag.kind === 'handle' || drag.kind === 'junction') liveHud.value = null
   if (drag.kind === 'draw') {
     const points = drawing.value ?? []
     drawing.value = null
@@ -517,9 +663,29 @@ const junctions = computed(() => {
   if (!props.canonical || props.canonical.length < 2) return []
   const list: { leftIndex: number; point: Point2D }[] = []
   for (let i = 0; i < props.canonical.length - 1; i++) {
-    list.push({ leftIndex: i, point: segmentEndpoints(props.canonical[i]).end })
+    const aEnd = segmentEndpoints(props.canonical[i]).end
+    const bStart = segmentEndpoints(props.canonical[i + 1]).start
+    if (dist(aEnd, bStart) <= 0.004) {
+      list.push({ leftIndex: i, point: aEnd })
+    }
   }
   return list
+})
+
+const transitionBridges = computed(() => {
+  if (!props.canonical || props.canonical.length < 2) return []
+  const out: { key: string; points: Point2D[]; color: string }[] = []
+  for (let i = 0; i < props.canonical.length - 1; i++) {
+    const bridge = segmentTransitionBridge(props.canonical[i], props.canonical[i + 1])
+    if (bridge) {
+      out.push({
+        key: `bridge-${i}`,
+        points: bridge,
+        color: POSITION_META[props.canonical[i + 1].position].color,
+      })
+    }
+  }
+  return out
 })
 
 const startEndMarkers = computed(() => {
@@ -527,22 +693,6 @@ const startEndMarkers = computed(() => {
   const first = segmentEndpoints(props.canonical[0]).start
   const last = segmentEndpoints(props.canonical[props.canonical.length - 1]).end
   return { start: first, end: last }
-})
-
-function markerPosition(seg: CanonicalSegment): Point2D {
-  if (seg.position === 'Orbit') {
-    return clampPoint({ x: seg.center.x, y: seg.center.y - seg.rise - seg.ry - 0.032 })
-  }
-  const mid = canonicalMid(seg)
-  return clampPoint({ x: mid.x, y: mid.y - 0.028 })
-}
-
-const selectedPillStyle = computed(() => {
-  if (selectedIndex.value === null || !selectedSegment.value || !frame.value) return null
-  const anchor = markerPosition(selectedSegment.value)
-  const left = Math.min(frame.value.width - 150, Math.max(150, anchor.x * frame.value.width))
-  const top = Math.max(10, anchor.y * frame.value.height - 38)
-  return { left: `${left}px`, top: `${top}px` }
 })
 </script>
 
@@ -575,9 +725,80 @@ const selectedPillStyle = computed(() => {
         <!-- Canonical Standardized Strokes -->
         <template v-if="hasCanonical && canonical">
           <g class="stroke-color on">
+            <!-- Smooth G1 transition bridges whenever two constrained proxies separate in 2D -->
+            <template v-for="bridge in transitionBridges" :key="bridge.key">
+              <path
+                :d="toPath(bridge.points)"
+                fill="none"
+                stroke="rgba(255,255,255,0.82)"
+                :stroke-width="strokeWidth * 1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <path
+                :d="toPath(bridge.points)"
+                fill="none"
+                :stroke="bridge.color"
+                :stroke-width="strokeWidth * 0.9"
+                :stroke-dasharray="`${strokeWidth * 1.8} ${strokeWidth * 1.1}`"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                opacity="0.88"
+              />
+            </template>
             <template v-for="(seg, index) in canonical" :key="seg.id">
-              <!-- Orbit: back dashed / front solid 3D perspective ellipse/spiral -->
+              <!-- Orbit: back dashed / front solid 3D perspective ellipse/spiral + explicit geometric subject proxy -->
               <g v-if="seg.position === 'Orbit'" class="canonical-seg" :class="{ selected: selectedIndex === index }">
+                <!-- Explicit Orbit Subject Proxy (always anchored visually on the target object) -->
+                <g class="orbit-proxy" :opacity="isEditing && selectedIndex === index ? 0.95 : 0.72">
+                  <!-- Base footprint ring on subject -->
+                  <ellipse
+                    :cx="seg.center.x * natW"
+                    :cy="seg.center.y * natH"
+                    :rx="Math.max(strokeWidth * 2.2, seg.rx * natW * 0.36)"
+                    :ry="Math.max(strokeWidth * 1.1, seg.ry * natH * 0.42)"
+                    fill="rgba(196, 109, 59, 0.14)"
+                    :stroke="POSITION_META.Orbit.color"
+                    :stroke-width="strokeWidth * 0.42"
+                    :stroke-dasharray="`${strokeWidth * 1.1} ${strokeWidth * 0.9}`"
+                  />
+                  <!-- Vertical axis line for rising helical/columnar Orbit proxy (e.g., lamppost) -->
+                  <line
+                    v-if="seg.rise > 0.015"
+                    :x1="seg.center.x * natW"
+                    :y1="seg.center.y * natH"
+                    :x2="seg.center.x * natW"
+                    :y2="orbitTopHandleY(seg)"
+                    :stroke="POSITION_META.Orbit.color"
+                    :stroke-width="strokeWidth * 0.42"
+                    :stroke-dasharray="`${strokeWidth * 1.2} ${strokeWidth}`"
+                  />
+                  <!-- Subtle target reticle crosshair at subject center -->
+                  <line
+                    :x1="seg.center.x * natW - strokeWidth * 1.9"
+                    :y1="seg.center.y * natH"
+                    :x2="seg.center.x * natW + strokeWidth * 1.9"
+                    :y2="seg.center.y * natH"
+                    :stroke="POSITION_META.Orbit.color"
+                    :stroke-width="strokeWidth * 0.38"
+                  />
+                  <line
+                    :x1="seg.center.x * natW"
+                    :y1="seg.center.y * natH - strokeWidth * 1.9"
+                    :x2="seg.center.x * natW"
+                    :y2="seg.center.y * natH + strokeWidth * 1.9"
+                    :stroke="POSITION_META.Orbit.color"
+                    :stroke-width="strokeWidth * 0.38"
+                  />
+                  <circle
+                    :cx="seg.center.x * natW"
+                    :cy="seg.center.y * natH"
+                    :r="strokeWidth * 0.85"
+                    :fill="POSITION_META.Orbit.color"
+                    stroke="rgba(255,255,255,0.9)"
+                    :stroke-width="strokeWidth * 0.38"
+                  />
+                </g>
                 <template v-for="(pathPts, pIdx) in sampleOrbitSplit(seg).back" :key="`b-${pIdx}`">
                   <path
                     :d="toPath(pathPts)"
@@ -612,15 +833,6 @@ const selectedPillStyle = computed(() => {
                     stroke-linecap="round"
                   />
                 </template>
-                <!-- Embedded Aim center cue -->
-                <circle
-                  :cx="seg.center.x * natW"
-                  :cy="seg.center.y * natH"
-                  :r="strokeWidth * 0.9"
-                  :fill="POSITION_META.Orbit.color"
-                  stroke="rgba(255,255,255,0.85)"
-                  :stroke-width="strokeWidth * 0.4"
-                />
                 <!-- Hit target -->
                 <path
                   :d="toPath(sampleCanonicalSegment(seg))"
@@ -760,6 +972,59 @@ const selectedPillStyle = computed(() => {
 
               <!-- Weave & Follow: smooth spline with halo casing + flow chevrons -->
               <g v-else class="canonical-seg" :class="{ selected: selectedIndex === index }">
+                <!-- Scene Object Proxy: crisp highlight strictly hugging the curb / road element itself -->
+                <template v-if="seg.position === 'Path Follow' && seg.guideRail?.length">
+                  <!-- Full underlying object edge (subtle dashed contour) -->
+                  <path
+                    :d="toPath(sampleFollowRail(seg))"
+                    fill="none"
+                    :stroke="isEditing && selectedIndex === index ? 'rgba(245, 158, 11, 0.45)' : 'rgba(245, 158, 11, 0.25)'"
+                    :stroke-width="strokeWidth * 0.75"
+                    :stroke-dasharray="`${strokeWidth * 1.6} ${strokeWidth * 1.4}`"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                  <!-- Active followed span strictly ON the curb/road object -->
+                  <path
+                    :d="toPath(sampleFollowActiveRail(seg))"
+                    fill="none"
+                    :stroke="isEditing && selectedIndex === index ? 'rgba(251, 191, 36, 0.35)' : 'rgba(251, 191, 36, 0.2)'"
+                    :stroke-width="strokeWidth * 1.9"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                  <path
+                    :d="toPath(sampleFollowActiveRail(seg))"
+                    fill="none"
+                    stroke="#F59E0B"
+                    :stroke-width="strokeWidth * 0.72"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                  <!-- Delicate link lines when camera path is offset parallel to the curb proxy -->
+                  <template v-if="Math.abs(seg.railOffset ?? 0) > 0.004">
+                    <line
+                      :x1="sampleFollowActiveRail(seg)[0].x * natW"
+                      :y1="sampleFollowActiveRail(seg)[0].y * natH"
+                      :x2="segmentEndpoints(seg).start.x * natW"
+                      :y2="segmentEndpoints(seg).start.y * natH"
+                      stroke="#F59E0B"
+                      :stroke-width="strokeWidth * 0.35"
+                      :stroke-dasharray="`${strokeWidth} ${strokeWidth}`"
+                      opacity="0.7"
+                    />
+                    <line
+                      :x1="sampleFollowActiveRail(seg)[sampleFollowActiveRail(seg).length - 1].x * natW"
+                      :y1="sampleFollowActiveRail(seg)[sampleFollowActiveRail(seg).length - 1].y * natH"
+                      :x2="segmentEndpoints(seg).end.x * natW"
+                      :y2="segmentEndpoints(seg).end.y * natH"
+                      stroke="#F59E0B"
+                      :stroke-width="strokeWidth * 0.35"
+                      :stroke-dasharray="`${strokeWidth} ${strokeWidth}`"
+                      opacity="0.7"
+                    />
+                  </template>
+                </template>
                 <path
                   :d="toPath(sampleCanonicalSegment(seg))"
                   fill="none"
@@ -816,8 +1081,8 @@ const selectedPillStyle = computed(() => {
                 />
               </g>
 
-              <!-- Direct Manipulation Handles (shown only for selected segment) -->
-              <g v-if="selectedIndex === index" class="seg-handles">
+              <!-- Direct Manipulation Handles (shown only in Edit mode for selected segment) -->
+              <g v-if="isEditing && selectedIndex === index" class="seg-handles">
                 <template v-if="seg.position === 'Truck' || seg.position === 'Pedestal' || seg.position === 'Dolly'">
                   <circle
                     class="svg-handle"
@@ -930,37 +1195,74 @@ const selectedPillStyle = computed(() => {
                   />
                 </template>
                 <template v-else-if="seg.position === 'Path Follow'">
-                  <circle
-                    v-for="(anchor, aIdx) in seg.anchors"
-                    :key="aIdx"
-                    class="svg-handle"
-                    :cx="anchor.x * natW"
-                    :cy="anchor.y * natH"
-                    :r="strokeWidth * 1.5"
-                    fill="#fff"
-                    :stroke="POSITION_META['Path Follow'].color"
-                    :stroke-width="strokeWidth * 0.55"
-                    @pointerdown="startHandleDrag($event, index, 'anchor', aIdx)"
-                  />
+                  <template v-if="seg.guideRail?.length">
+                    <!-- Object-Proxy Start / End sliders right ON the highlighted curb/road proxy -->
+                    <circle
+                      class="svg-handle"
+                      :cx="sampleFollowActiveRail(seg)[0].x * natW"
+                      :cy="sampleFollowActiveRail(seg)[0].y * natH"
+                      :r="strokeWidth * 1.55"
+                      fill="#fff"
+                      stroke="#F59E0B"
+                      :stroke-width="strokeWidth * 0.6"
+                      @pointerdown="startHandleDrag($event, index, 'railStart')"
+                    />
+                    <circle
+                      class="svg-handle"
+                      :cx="canonicalMid(seg).x * natW"
+                      :cy="canonicalMid(seg).y * natH"
+                      :r="strokeWidth * 1.25"
+                      :fill="POSITION_META['Path Follow'].color"
+                      stroke="#fff"
+                      :stroke-width="strokeWidth * 0.5"
+                      @pointerdown="startHandleDrag($event, index, 'railOffset')"
+                    />
+                    <circle
+                      class="svg-handle"
+                      :cx="sampleFollowActiveRail(seg)[sampleFollowActiveRail(seg).length - 1].x * natW"
+                      :cy="sampleFollowActiveRail(seg)[sampleFollowActiveRail(seg).length - 1].y * natH"
+                      :r="strokeWidth * 1.55"
+                      fill="#fff"
+                      stroke="#F59E0B"
+                      :stroke-width="strokeWidth * 0.6"
+                      @pointerdown="startHandleDrag($event, index, 'railEnd')"
+                    />
+                  </template>
+                  <template v-else>
+                    <circle
+                      v-for="(anchor, aIdx) in seg.anchors"
+                      :key="aIdx"
+                      class="svg-handle"
+                      :cx="anchor.x * natW"
+                      :cy="anchor.y * natH"
+                      :r="strokeWidth * 1.5"
+                      fill="#fff"
+                      :stroke="POSITION_META['Path Follow'].color"
+                      :stroke-width="strokeWidth * 0.55"
+                      @pointerdown="startHandleDrag($event, index, 'anchor', aIdx)"
+                    />
+                  </template>
                 </template>
               </g>
             </template>
 
-            <!-- Multi-segment shared junction handles -->
-            <rect
-              v-for="junction in junctions"
-              :key="`j-${junction.leftIndex}`"
-              class="svg-handle"
-              :x="junction.point.x * natW - strokeWidth * 1.35"
-              :y="junction.point.y * natH - strokeWidth * 1.35"
-              :width="strokeWidth * 2.7"
-              :height="strokeWidth * 2.7"
-              :rx="strokeWidth * 0.65"
-              fill="#fff"
-              stroke="#334155"
-              :stroke-width="strokeWidth * 0.5"
-              @pointerdown="startJunctionDrag($event, junction.leftIndex)"
-            />
+            <!-- Multi-segment shared junction handles (Edit mode only) -->
+            <template v-if="isEditing">
+              <rect
+                v-for="junction in junctions"
+                :key="`j-${junction.leftIndex}`"
+                class="svg-handle"
+                :x="junction.point.x * natW - strokeWidth * 1.35"
+                :y="junction.point.y * natH - strokeWidth * 1.35"
+                :width="strokeWidth * 2.7"
+                :height="strokeWidth * 2.7"
+                :rx="strokeWidth * 0.65"
+                fill="#fff"
+                stroke="#334155"
+                :stroke-width="strokeWidth * 0.5"
+                @pointerdown="startJunctionDrag($event, junction.leftIndex)"
+              />
+            </template>
           </g>
         </template>
 
@@ -1006,65 +1308,30 @@ const selectedPillStyle = computed(() => {
         />
       </svg>
 
-      <!-- On-image crisp Start/End & Segment Markers -->
-      <template v-if="hasCanonical && canonical">
+      <!-- Minimal Start / End endpoint badges (no obstructing text pills on canvas) -->
+      <template v-if="hasCanonical && startEndMarkers">
         <div
-          v-if="startEndMarkers"
           class="endpoint-badge start"
           :style="{ left: `${startEndMarkers.start.x * 100}%`, top: `${startEndMarkers.start.y * 100}%` }"
         >
           S
         </div>
         <div
-          v-if="startEndMarkers"
           class="endpoint-badge end"
           :style="{ left: `${startEndMarkers.end.x * 100}%`, top: `${startEndMarkers.end.y * 100}%` }"
         >
           E
         </div>
-        <button
-          v-for="(seg, index) in canonical"
-          :key="`m-${seg.id}`"
-          type="button"
-          class="seg-marker"
-          :class="{ selected: selectedIndex === index }"
-          :style="{
-            left: `${markerPosition(seg).x * 100}%`,
-            top: `${markerPosition(seg).y * 100}%`,
-            '--seg-color': POSITION_META[seg.position].color,
-          }"
-          @pointerdown.stop
-          @click.stop="selectedIndex = index"
-        >
-          <span class="seg-dot" />
-          <span class="seg-num">{{ index + 1 }}</span>
-          <span class="seg-name">{{ POSITION_META[seg.position].label }}</span>
-          <span v-if="seg.targetSubject" class="seg-subject">· {{ seg.targetSubject }}</span>
-        </button>
       </template>
 
-      <!-- Compact floating Position switcher for selected canonical segment -->
-      <Transition name="pill">
+      <!-- Live Drag HUD tooltip near cursor (appears only while actively dragging) -->
+      <Transition name="hud">
         <div
-          v-if="hasCanonical && selectedSegment && selectedIndex !== null && selectedPillStyle"
-          class="intent-pill"
-          :style="selectedPillStyle"
-          @pointerdown.stop
+          v-if="liveHud"
+          class="live-hud"
+          :style="{ left: `${liveHud.x * 100}%`, top: `${liveHud.y * 100}%` }"
         >
-          <button
-            v-for="pos in POSITION_ORDER"
-            :key="pos"
-            type="button"
-            class="intent-chip"
-            :class="{ active: selectedSegment.position === pos }"
-            :style="selectedSegment.position === pos ? { background: POSITION_META[pos].color, color: '#fff', borderColor: 'transparent' } : undefined"
-            @click="emit('changePosition', { index: selectedIndex, position: pos })"
-          >
-            {{ POSITION_META[pos].label }}
-          </button>
-          <span v-if="selectedSegment.position === 'Orbit'" class="intent-meta">
-            {{ selectedSegment.turns.toFixed(1) }}×
-          </span>
+          {{ liveHud.text }}
         </div>
       </Transition>
     </div>
