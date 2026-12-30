@@ -1,33 +1,42 @@
 import { sampleSpline } from './bezier'
 import { clamp01, clampPoint, dist, pathLength } from './smooth'
-import type { CanonicalFollow, CanonicalOrbit, CanonicalSegment, IntentSegment, OrientationType, Point2D, PositionType } from './types'
+import type {
+  CanonicalFollow,
+  CanonicalRadial,
+  CanonicalSegment,
+  IntentSegment,
+  OrientationType,
+  Point2D,
+  PositionType,
+} from './types'
 
-export const POSITION_ORDER: PositionType[] = ['Truck', 'Pedestal', 'Dolly', 'Orbit', 'Weave', 'Path Follow']
+export const POSITION_ORDER: PositionType[] = ['Orbit', 'Spiral', 'Follow', 'Weave', 'Transition']
 
 export const POSITION_META: Record<PositionType, { label: string; color: string; group: 'linear' | 'radial' | 'organic' }> = {
-  Truck: { label: 'Truck', color: '#3B6E8C', group: 'linear' },
-  Pedestal: { label: 'Pedestal', color: '#2E868C', group: 'linear' },
-  Dolly: { label: 'Dolly', color: '#5B5EA6', group: 'linear' },
-  Orbit: { label: 'Orbit', color: '#C46D3B', group: 'radial' },
-  Weave: { label: 'Weave', color: '#9E7B2F', group: 'organic' },
-  'Path Follow': { label: 'Follow', color: '#3E7C64', group: 'organic' },
+  Orbit: { label: 'Orbit', color: '#EA580C', group: 'radial' },
+  Spiral: { label: 'Spiral', color: '#2563EB', group: 'radial' },
+  Follow: { label: 'Follow', color: '#16A34A', group: 'organic' },
+  Weave: { label: 'Weave', color: '#0891B2', group: 'organic' },
+  Transition: { label: 'Transition', color: '#64748B', group: 'linear' },
 }
 
 export const LEGAL_ORIENTATIONS: Record<PositionType, OrientationType[]> = {
-  Orbit: ['Aim'],
-  Weave: ['Forward', 'Lock', 'Aim'],
-  'Path Follow': ['Forward', 'Aim', 'Lock'],
-  Dolly: ['Forward', 'Aim', 'Lock'],
-  Truck: ['Lock', 'Aim'],
-  Pedestal: ['Lock', 'Aim'],
+  Orbit: ['Aim', 'Forward'],
+  Spiral: ['Aim', 'Forward'],
+  Follow: ['Forward', 'Aim', 'Lock'],
+  Weave: ['Forward', 'Aim', 'Lock'],
+  Transition: ['Forward', 'Aim', 'Lock'],
 }
 
 export function normalizePosition(raw: unknown): PositionType | null {
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim()
-  if (trimmed === 'Follow' || trimmed === 'Path Follow') return 'Path Follow'
-  if (trimmed === 'Truck' || trimmed === 'Pedestal' || trimmed === 'Dolly' || trimmed === 'Orbit' || trimmed === 'Weave') {
-    return trimmed
+  if (trimmed === 'Orbit') return 'Orbit'
+  if (trimmed === 'Spiral') return 'Spiral'
+  if (trimmed === 'Follow' || trimmed === 'Path Follow') return 'Follow'
+  if (trimmed === 'Weave') return 'Weave'
+  if (trimmed === 'Transition' || trimmed === 'Dolly' || trimmed === 'Truck' || trimmed === 'Pedestal') {
+    return 'Transition'
   }
   return null
 }
@@ -70,7 +79,7 @@ export function parsePureIntents(body: unknown): IntentSegment[] {
   })
 }
 
-export function orbitPointAt(seg: CanonicalOrbit, t: number): Point2D {
+export function orbitPointAt(seg: CanonicalRadial, t: number): Point2D {
   const dir = seg.clockwise ? 1 : -1
   const angle = seg.startAngle + dir * t * seg.turns * Math.PI * 2
   const heightFactor = seg.descending ? 1 - t : t
@@ -80,7 +89,7 @@ export function orbitPointAt(seg: CanonicalOrbit, t: number): Point2D {
   })
 }
 
-export function sampleOrbitSplit(seg: CanonicalOrbit): { front: Point2D[][]; back: Point2D[][]; all: Point2D[] } {
+export function sampleOrbitSplit(seg: CanonicalRadial): { front: Point2D[][]; back: Point2D[][]; all: Point2D[] } {
   const steps = Math.max(48, Math.round(seg.turns * 48))
   const dir = seg.clockwise ? 1 : -1
   const totalAngle = seg.turns * Math.PI * 2
@@ -207,17 +216,16 @@ export function projectPointToRailT(railPoints: Point2D[], target: Point2D): { t
 
 export function sampleCanonicalSegment(seg: CanonicalSegment): Point2D[] {
   switch (seg.position) {
-    case 'Truck':
-    case 'Pedestal':
-    case 'Dolly':
+    case 'Transition':
       return [seg.start, seg.end]
     case 'Orbit':
+    case 'Spiral':
       return sampleOrbitSplit(seg).all
     case 'Weave': {
       const knots = [seg.start, seg.peaks[0], seg.peaks[1], seg.end]
       return sampleSpline(knots).curve
     }
-    case 'Path Follow': {
+    case 'Follow': {
       if (seg.guideRail && seg.guideRail.length >= 2) {
         const rail = sampleFollowRail(seg)
         const [t0, t1] = seg.railRange ?? [0, 1]
@@ -231,14 +239,13 @@ export function sampleCanonicalSegment(seg: CanonicalSegment): Point2D[] {
 
 export function segmentEndpoints(seg: CanonicalSegment): { start: Point2D; end: Point2D } {
   switch (seg.position) {
-    case 'Truck':
-    case 'Pedestal':
-    case 'Dolly':
+    case 'Transition':
     case 'Weave':
       return { start: seg.start, end: seg.end }
     case 'Orbit':
+    case 'Spiral':
       return { start: orbitPointAt(seg, 0), end: orbitPointAt(seg, 1) }
-    case 'Path Follow': {
+    case 'Follow': {
       if (seg.guideRail && seg.guideRail.length >= 2) {
         const pts = sampleCanonicalSegment(seg)
         return {
@@ -254,7 +261,7 @@ export function segmentEndpoints(seg: CanonicalSegment): { start: Point2D; end: 
   }
 }
 
-export function slideOrbitEndpoint(seg: CanonicalOrbit, which: 'start' | 'end', target: Point2D): CanonicalOrbit {
+export function slideOrbitEndpoint<T extends CanonicalRadial>(seg: T, which: 'start' | 'end', target: Point2D): T {
   const pt = clampPoint(target)
   const dir = seg.clockwise ? 1 : -1
 
@@ -282,11 +289,36 @@ export function slideOrbitEndpoint(seg: CanonicalOrbit, which: 'start' | 'end', 
     return { ...seg, rise: nextRise, turns: nextTurns }
   }
 
-  // Flat Orbit (e.g., pushcart): keep center locked on subject, slide entry/exit angle around ellipse
-  const angle = Math.atan2(
-    (pt.y - seg.center.y) / Math.max(0.005, seg.ry),
-    (pt.x - seg.center.x) / Math.max(0.005, seg.rx),
-  )
+  // Flat or descending Orbit: keep center locked on subject, slide entry/exit angle around ellipse.
+  // When target `pt` lies outside the ellipse, pick the exact geometric tangent point so the
+  // exit/entry velocity aligns smoothly with the connecting curve (no S-wiggle or overshoot).
+  const rx = Math.max(0.005, seg.rx)
+  const ry = Math.max(0.005, seg.ry)
+  const normR = Math.hypot((pt.x - seg.center.x) / rx, (pt.y - seg.center.y) / ry)
+  let angle = Math.atan2((pt.y - seg.center.y) / ry, (pt.x - seg.center.x) / rx)
+
+  if (normR > 1.15) {
+    let bestScore = -Infinity
+    const steps = 64
+    for (let k = 0; k < steps; k++) {
+      const a = (k / steps) * Math.PI * 2
+      const ex = seg.center.x + Math.cos(a) * rx
+      const ey = seg.center.y + Math.sin(a) * ry
+      const tx = -dir * rx * Math.sin(a)
+      const ty = dir * ry * Math.cos(a)
+      const tLen = Math.hypot(tx, ty) || 1
+      // For exit ('end'), tangent should point toward pt; for entry ('start'), tangent should point away from pt
+      const vx = which === 'end' ? pt.x - ex : ex - pt.x
+      const vy = which === 'end' ? pt.y - ey : ey - pt.y
+      const vLen = Math.hypot(vx, vy) || 1
+      const score = (tx * vx + ty * vy) / (tLen * vLen)
+      if (score > bestScore) {
+        bestScore = score
+        angle = a
+      }
+    }
+  }
+
   if (which === 'start') {
     return { ...seg, startAngle: angle }
   }
@@ -302,22 +334,10 @@ export function slideOrbitEndpoint(seg: CanonicalOrbit, which: 'start' | 'end', 
 export function moveSegmentEndpoint(seg: CanonicalSegment, which: 'start' | 'end', target: Point2D): CanonicalSegment {
   const pt = clampPoint(target)
   switch (seg.position) {
-    case 'Truck': {
-      const y = pt.y
-      return which === 'start'
-        ? { ...seg, start: { x: pt.x, y }, end: { x: seg.end.x, y } }
-        : { ...seg, start: { x: seg.start.x, y }, end: { x: pt.x, y } }
-    }
-    case 'Pedestal': {
-      const x = pt.x
-      return which === 'start'
-        ? { ...seg, start: { x, y: pt.y }, end: { x, y: seg.end.y } }
-        : { ...seg, start: { x, y: seg.start.y }, end: { x, y: pt.y } }
-    }
-    case 'Dolly':
+    case 'Transition':
     case 'Weave':
       return which === 'start' ? { ...seg, start: pt } : { ...seg, end: pt }
-    case 'Path Follow': {
+    case 'Follow': {
       if (seg.guideRail && seg.guideRail.length >= 2) {
         const rail = sampleFollowRail(seg)
         const { t } = projectPointToRailT(rail, pt)
@@ -332,7 +352,8 @@ export function moveSegmentEndpoint(seg: CanonicalSegment, which: 'start' | 'end
       else anchors[anchors.length - 1] = pt
       return { ...seg, anchors }
     }
-    case 'Orbit': {
+    case 'Orbit':
+    case 'Spiral': {
       return slideOrbitEndpoint(seg, which, pt)
     }
   }
@@ -352,14 +373,25 @@ export function segmentTransitionBridge(a: CanonicalSegment, b: CanonicalSegment
   const t0x = p0.x - prevA.x
   const t0y = p0.y - prevA.y
   const l0 = Math.hypot(t0x, t0y) || 1
+  const ut0x = t0x / l0
+  const ut0y = t0y / l0
+
   const t1x = nextB.x - p3.x
   const t1y = nextB.y - p3.y
   const l1 = Math.hypot(t1x, t1y) || 1
-  const h = Math.min(0.11, gap * 0.42)
+  const ut1x = t1x / l1
+  const ut1y = t1y / l1
 
-  const c1 = clampPoint({ x: p0.x + (t0x / l0) * h, y: p0.y + (t0y / l0) * h })
-  const c2 = clampPoint({ x: p3.x - (t1x / l1) * h, y: p3.y - (t1y / l1) * h })
-  const steps = 16
+  const ucx = (p3.x - p0.x) / gap
+  const ucy = (p3.y - p0.y) / gap
+  const align0 = Math.max(0, ut0x * ucx + ut0y * ucy)
+  const align1 = Math.max(0, ut1x * ucx + ut1y * ucy)
+  const h0 = Math.min(0.11, gap * (0.14 + 0.24 * align0))
+  const h1 = Math.min(0.11, gap * (0.14 + 0.24 * align1))
+
+  const c1 = clampPoint({ x: p0.x + ut0x * h0, y: p0.y + ut0y * h0 })
+  const c2 = clampPoint({ x: p3.x - ut1x * h1, y: p3.y - ut1y * h1 })
+  const steps = 20
   const out: Point2D[] = []
   for (let i = 0; i <= steps; i++) {
     const t = i / steps
@@ -375,14 +407,14 @@ export function segmentTransitionBridge(a: CanonicalSegment, b: CanonicalSegment
 }
 
 function isConstrainedProxy(seg: CanonicalSegment): boolean {
-  return seg.position === 'Orbit' || (seg.position === 'Path Follow' && !!seg.guideRail?.length)
+  return seg.position === 'Orbit' || seg.position === 'Spiral' || (seg.position === 'Follow' && !!seg.guideRail?.length)
 }
 
 export function syncAdjacentJunctions(segments: CanonicalSegment[], changedIndex: number): CanonicalSegment[] {
   const next = [...segments]
   if (!next[changedIndex]) return next
 
-  // Pass 1: Propagate backward and forward so constrained proxies (Orbit / Follow rail) slide to meet the change
+  // Pass 1: Propagate backward and forward so constrained proxies (Orbit / Spiral / Follow rail) slide to meet the change
   for (let i = changedIndex - 1; i >= 0; i--) {
     const targetEnd = segmentEndpoints(next[i + 1]).start
     const curEnd = segmentEndpoints(next[i]).end
@@ -398,11 +430,10 @@ export function syncAdjacentJunctions(segments: CanonicalSegment[], changedIndex
     }
   }
 
-  // Pass 2: Pin free depth/organic connectors (Dolly / Weave) strictly to both neighbors' endpoints,
-  // while preserving Truck (strict horizontal) and Pedestal (strict vertical) semantic invariants.
+  // Pass 2: Pin free connectors (Transition / Weave) strictly to both neighbors' endpoints
   for (let i = 0; i < next.length; i++) {
     const seg = next[i]
-    if (isConstrainedProxy(seg) || seg.position === 'Truck' || seg.position === 'Pedestal') continue
+    if (isConstrainedProxy(seg)) continue
     if (i > 0) {
       const prevEnd = segmentEndpoints(next[i - 1]).end
       next[i] = moveSegmentEndpoint(next[i], 'start', prevEnd)
@@ -416,19 +447,186 @@ export function syncAdjacentJunctions(segments: CanonicalSegment[], changedIndex
   return next
 }
 
+export function inferAppendSegment(rawPoints: Point2D[], id: string): CanonicalSegment {
+  const pts = rawPoints.map(clampPoint)
+  const start = pts[0] ?? { x: 0.5, y: 0.5 }
+  const end = pts[pts.length - 1] ?? clampPoint({ x: start.x + 0.12, y: start.y })
+  const dx = end.x - start.x
+  const dy = end.y - start.y
+  const chord = Math.hypot(dx, dy)
+  const arc = pathLength(pts)
+
+  // Simple click without drag -> append a neat short Transition extension
+  if (arc < 0.025) {
+    const fallbackEnd = clampPoint({ x: start.x + (start.x > 0.78 ? -0.1 : 0.1), y: start.y - 0.05 })
+    return {
+      id,
+      position: 'Transition',
+      orientation: 'Forward',
+      start,
+      end: fallbackEnd,
+      rawSubStroke: [start, fallbackEnd],
+    }
+  }
+
+  let signedTurn = 0
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (const p of pts) {
+    if (p.x < minX) minX = p.x
+    if (p.x > maxX) maxX = p.x
+    if (p.y < minY) minY = p.y
+    if (p.y > maxY) maxY = p.y
+  }
+  for (let i = 1; i < pts.length - 1; i++) {
+    const v1x = pts[i].x - pts[i - 1].x
+    const v1y = pts[i].y - pts[i - 1].y
+    const v2x = pts[i + 1].x - pts[i].x
+    const v2y = pts[i + 1].y - pts[i].y
+    const l1 = Math.hypot(v1x, v1y)
+    const l2 = Math.hypot(v2x, v2y)
+    if (l1 < 1e-5 || l2 < 1e-5) continue
+    const cross = (v1x * v2y - v1y * v2x) / (l1 * l2)
+    const dot = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)))
+    signedTurn += Math.atan2(cross, dot)
+  }
+
+  const straightness = arc > 1e-5 ? chord / arc : 1
+
+  // Drawn loop -> Spiral (if rising) or Orbit (if level)
+  if (Math.abs(signedTurn) > 2.3 && straightness < 0.62) {
+    const center = clampPoint({ x: (minX + maxX) / 2, y: (minY + maxY) / 2 })
+    const rx = Math.max(0.032, Math.min(0.24, Math.hypot(start.x - center.x, (start.y - center.y) / 0.42)))
+    const ry = Math.max(0.014, rx * 0.42)
+    const startAngle = Math.atan2((start.y - center.y) / ry, (start.x - center.x) / rx)
+    const turns = Math.max(0.75, Math.min(3.0, Math.round((Math.abs(signedTurn) / (Math.PI * 2)) * 4) / 4))
+    const rise = Math.max(0, Math.min(0.22, (start.y - end.y) * 0.7))
+    return {
+      id,
+      position: rise > 0.035 ? 'Spiral' : 'Orbit',
+      orientation: 'Aim',
+      center,
+      targetAnchor: { ...center },
+      rx,
+      ry,
+      startAngle,
+      turns,
+      rise: rise > 0.035 ? rise : 0,
+      clockwise: signedTurn >= 0,
+      rawSubStroke: pts,
+    }
+  }
+
+  // Free-space linear / bridging move -> Transition
+  return { id, position: 'Transition', orientation: 'Forward', start, end, rawSubStroke: [start, end] }
+}
+
+export function splitCanonicalSegment(
+  seg: CanonicalSegment,
+  clickPt: Point2D,
+  newId: string,
+): [CanonicalSegment, CanonicalSegment] | null {
+  const pt = clampPoint(clickPt)
+  switch (seg.position) {
+    case 'Transition': {
+      const dx = seg.end.x - seg.start.x
+      const dy = seg.end.y - seg.start.y
+      const len2 = dx * dx + dy * dy
+      const u = len2 < 1e-6 ? 0.5 : Math.max(0.15, Math.min(0.85, ((pt.x - seg.start.x) * dx + (pt.y - seg.start.y) * dy) / len2))
+      const mid = clampPoint({ x: seg.start.x + dx * u, y: seg.start.y + dy * u })
+      return [
+        { ...seg, end: mid },
+        { ...seg, id: newId, start: mid },
+      ]
+    }
+    case 'Weave': {
+      const mid = clampPoint({ x: (seg.peaks[0].x + seg.peaks[1].x) / 2, y: (seg.peaks[0].y + seg.peaks[1].y) / 2 })
+      return [
+        {
+          id: seg.id,
+          position: 'Transition',
+          orientation: seg.orientation,
+          targetSubject: seg.targetSubject,
+          targetAnchor: seg.targetAnchor,
+          start: seg.start,
+          end: mid,
+          rawSubStroke: [seg.start, mid],
+        },
+        {
+          id: newId,
+          position: 'Transition',
+          orientation: seg.orientation,
+          targetSubject: seg.targetSubject,
+          targetAnchor: seg.targetAnchor,
+          start: mid,
+          end: seg.end,
+          rawSubStroke: [mid, seg.end],
+        },
+      ]
+    }
+    case 'Follow': {
+      if (seg.guideRail && seg.guideRail.length >= 2) {
+        const rail = sampleFollowRail(seg)
+        const [t0, t1] = seg.railRange ?? [0, 1]
+        if (t1 - t0 < 0.14) return null
+        const proj = projectPointToRailT(rail, pt).t
+        const tMid = Math.max(t0 + 0.06, Math.min(t1 - 0.06, proj))
+        return [
+          { ...seg, railRange: [t0, tMid] },
+          { ...seg, id: newId, railRange: [tMid, t1] },
+        ]
+      }
+      if (seg.anchors.length < 3) return null
+      const midIdx = Math.floor(seg.anchors.length / 2)
+      return [
+        { ...seg, anchors: seg.anchors.slice(0, midIdx + 1) },
+        { ...seg, id: newId, anchors: seg.anchors.slice(midIdx) },
+      ]
+    }
+    case 'Orbit':
+    case 'Spiral': {
+      if (seg.turns < 0.6) return null
+      const halfTurns = seg.turns / 2
+      const halfRise = seg.rise / 2
+      const dir = seg.clockwise ? 1 : -1
+      const midAngle = seg.startAngle + dir * halfTurns * Math.PI * 2
+      const first = { ...seg, turns: halfTurns, rise: halfRise }
+      const second = {
+        ...seg,
+        id: newId,
+        center: { x: seg.center.x, y: clamp01(seg.center.y - (seg.descending ? 0 : halfRise)) },
+        startAngle: midAngle,
+        turns: halfTurns,
+        rise: halfRise,
+      }
+      if (seg.descending) {
+        first.center = { x: seg.center.x, y: clamp01(seg.center.y - halfRise) }
+      }
+      return [first, second]
+    }
+  }
+}
+
+export function deleteCanonicalSegment(segments: CanonicalSegment[], index: number): CanonicalSegment[] {
+  if (index < 0 || index >= segments.length) return segments
+  const next = segments.filter((_, idx) => idx !== index)
+  if (next.length < 2) return next
+  const pivot = Math.min(index, next.length - 1)
+  return syncAdjacentJunctions(next, pivot)
+}
+
 export function cloneCanonical(segments: CanonicalSegment[] | null): CanonicalSegment[] | null {
   if (!segments) return null
   return segments.map((seg): CanonicalSegment => {
     const targetAnchor = seg.targetAnchor ? { ...seg.targetAnchor } : undefined
     const rawSubStroke = seg.rawSubStroke.map((p) => ({ ...p }))
     switch (seg.position) {
-      case 'Truck':
-        return { ...seg, targetAnchor, rawSubStroke, start: { ...seg.start }, end: { ...seg.end } }
-      case 'Pedestal':
-        return { ...seg, targetAnchor, rawSubStroke, start: { ...seg.start }, end: { ...seg.end } }
-      case 'Dolly':
+      case 'Transition':
         return { ...seg, targetAnchor, rawSubStroke, start: { ...seg.start }, end: { ...seg.end } }
       case 'Orbit':
+      case 'Spiral':
         return { ...seg, targetAnchor, rawSubStroke, center: { ...seg.center } }
       case 'Weave':
         return {
@@ -438,8 +636,14 @@ export function cloneCanonical(segments: CanonicalSegment[] | null): CanonicalSe
           start: { ...seg.start },
           end: { ...seg.end },
           peaks: [{ ...seg.peaks[0] }, { ...seg.peaks[1] }],
+          obstacles: seg.obstacles
+            ? [
+                { ...seg.obstacles[0], base: { ...seg.obstacles[0].base } },
+                { ...seg.obstacles[1], base: { ...seg.obstacles[1].base } },
+              ]
+            : undefined,
         }
-      case 'Path Follow':
+      case 'Follow':
         return {
           ...seg,
           targetAnchor,

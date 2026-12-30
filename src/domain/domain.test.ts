@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { parseChatJson, readSegments } from './infer'
-import { parsePureIntents, sampleCanonicalSegment, segmentEndpoints, slideOrbitEndpoint, syncAdjacentJunctions } from './canonical'
+import {
+  deleteCanonicalSegment,
+  inferAppendSegment,
+  parsePureIntents,
+  sampleCanonicalSegment,
+  segmentEndpoints,
+  slideOrbitEndpoint,
+  splitCanonicalSegment,
+  syncAdjacentJunctions,
+} from './canonical'
 import { getPrototypeById } from '../experiment/prototype'
 import { regularizeStrokeToCanonical, snapFollowToImage, type ImageField } from './regularize'
 import { fitBezier, samplePen } from './bezier'
@@ -109,8 +118,8 @@ describe('smooth stroke', () => {
       },
       4,
     )
-    expect(segments.map((segment) => segment.position)).toEqual(['Path Follow', 'Orbit'])
-    expect(() => readSegments({ segments: [{ startIndex: 0, endIndex: 1, position: 'Truck', orientation: 'Forward' }] }, 4)).toThrow(
+    expect(segments.map((segment) => segment.position)).toEqual(['Follow', 'Orbit'])
+    expect(() => readSegments({ segments: [{ startIndex: 0, endIndex: 1, position: 'Orbit', orientation: 'Lock' }] }, 4)).toThrow(
       /orientation/,
     )
   })
@@ -128,37 +137,36 @@ describe('smooth stroke', () => {
     ).toThrow(/truncated/)
   })
 
-  it('parses pure high-level intents and normalizes Follow to Path Follow', () => {
+  it('parses pure high-level intents and normalizes legacy motions into 4+1', () => {
     const intents = parsePureIntents({
-      strokeOverview: 'Truck then Follow',
+      strokeOverview: 'Truck then Follow then Spiral',
       segments: [
         { position: 'Truck', orientation: 'Lock' },
-        { position: 'Follow', orientation: 'Forward' },
+        { position: 'Path Follow', orientation: 'Forward' },
+        { position: 'Spiral', orientation: 'Aim' },
       ],
     })
-    expect(intents.map((i) => i.position)).toEqual(['Truck', 'Path Follow'])
+    expect(intents.map((i) => i.position)).toEqual(['Transition', 'Follow', 'Spiral'])
   })
 
-  it('regularizes multi-segment Truck -> Orbit strokes into canonical shapes', async () => {
-    const truckPart = line({ x: 0.1, y: 0.6 }, { x: 0.5, y: 0.58 }, 20)
+  it('regularizes multi-segment Transition -> Orbit strokes into canonical shapes', async () => {
+    const transPart = line({ x: 0.1, y: 0.6 }, { x: 0.5, y: 0.58 }, 20)
     const orbitPart: Point2D[] = []
     for (let i = 1; i <= 32; i++) {
       const a = Math.PI + (i / 32) * Math.PI * 2
       orbitPart.push({ x: 0.66 + 0.12 * Math.cos(a), y: 0.58 + 0.06 * Math.sin(a) })
     }
-    const combined = [...truckPart, ...orbitPart]
+    const combined = [...transPart, ...orbitPart]
     const canonical = await regularizeStrokeToCanonical(combined, [
-      { position: 'Truck', orientation: 'Lock' },
+      { position: 'Transition', orientation: 'Forward' },
       { position: 'Orbit', orientation: 'Aim', targetAnchor: { x: 0.66, y: 0.58 } },
     ])
     expect(canonical).toHaveLength(2)
-    expect(canonical[0].position).toBe('Truck')
+    expect(canonical[0].position).toBe('Transition')
     expect(canonical[1].position).toBe('Orbit')
-    if (canonical[0].position === 'Truck') {
-      expect(canonical[0].start.y).toBeCloseTo(canonical[0].end.y, 4)
-    }
     if (canonical[1].position === 'Orbit') {
       expect(canonical[1].turns).toBeGreaterThanOrEqual(0.75)
+      expect(canonical[1].rise).toBe(0)
       expect(sampleCanonicalSegment(canonical[1]).length).toBeGreaterThan(20)
     }
   })
@@ -193,11 +201,10 @@ describe('smooth stroke', () => {
     expect(Math.abs(midAnchor.y - 0.5)).toBeLessThan(0.025)
   })
 
-  it('keeps all segments strictly C0-connected after dragging any segment or Orbit', () => {
+  it('keeps all segments strictly C0-connected after dragging any segment or Spiral', () => {
     const proto = getPrototypeById('paris-winter-street').canonical
-    // Drag segment 2 (Follow) end or segment 3 (Weave) end or segment 4 (Orbit) center
     const moved = [...proto]
-    if (moved[3].position === 'Orbit') {
+    if (moved[3].position === 'Spiral') {
       moved[3] = { ...moved[3], turns: 3.0, rise: 0.2, center: { x: 0.55, y: 0.7 } }
     }
     const synced = syncAdjacentJunctions(moved, 3)
@@ -208,18 +215,18 @@ describe('smooth stroke', () => {
     }
   })
 
-  it('slides helical Orbit start junction along the spiral without moving the lamppost axis or top', () => {
+  it('slides helical Spiral start junction along the spiral without moving the lamppost axis or top', () => {
     const proto = getPrototypeById('paris-winter-street').canonical
     const lamp = proto[3]
-    expect(lamp.position).toBe('Orbit')
-    if (lamp.position !== 'Orbit') return
+    expect(lamp.position).toBe('Spiral')
+    if (lamp.position !== 'Spiral') return
     const origX = lamp.center.x
     const origTop = segmentEndpoints(lamp).end
     const nextLampRaw = slideOrbitEndpoint(lamp, 'start', { x: lamp.center.x, y: lamp.center.y - 0.04 })
     const slid = syncAdjacentJunctions([proto[0], proto[1], proto[2], nextLampRaw], 3)
     const nextLamp = slid[3]
-    expect(nextLamp.position).toBe('Orbit')
-    if (nextLamp.position === 'Orbit') {
+    expect(nextLamp.position).toBe('Spiral')
+    if (nextLamp.position === 'Spiral') {
       expect(nextLamp.center.x).toBeCloseTo(origX, 5)
       expect(segmentEndpoints(nextLamp).end.x).toBeCloseTo(origTop.x, 4)
       expect(segmentEndpoints(nextLamp).end.y).toBeCloseTo(origTop.y, 4)
@@ -227,37 +234,39 @@ describe('smooth stroke', () => {
     }
   })
 
-  it('keeps Dolly strictly connected across different depths while preserving Truck horizontal invariant', () => {
+  it('keeps Transition strictly connected across different depths between Follow rail and Spiral', () => {
     const proto = getPrototypeById('paris-winter-street').canonical
     const lamp = proto[3]
-    if (lamp.position !== 'Orbit') return
+    if (lamp.position !== 'Spiral') return
     const tallerLamp = { ...lamp, turns: 1.64, rise: 0.11, rx: 0.055 }
 
-    // Dolly freely connects both Follow rail and Orbit helix across different heights/depths
-    const dolly = {
+    const transition = {
       id: proto[2].id,
-      position: 'Dolly' as const,
+      position: 'Transition' as const,
       orientation: 'Forward' as const,
       start: segmentEndpoints(proto[1]).end,
       end: segmentEndpoints(proto[3]).start,
       rawSubStroke: proto[2].rawSubStroke,
     }
-    const syncedDolly = syncAdjacentJunctions([proto[0], proto[1], dolly, tallerLamp], 3)
-    expect(dist(segmentEndpoints(syncedDolly[1]).end, segmentEndpoints(syncedDolly[2]).start)).toBeLessThan(1e-4)
-    expect(dist(segmentEndpoints(syncedDolly[2]).end, segmentEndpoints(syncedDolly[3]).start)).toBeLessThan(1e-4)
+    const synced = syncAdjacentJunctions([proto[0], proto[1], transition, tallerLamp], 3)
+    expect(dist(segmentEndpoints(synced[1]).end, segmentEndpoints(synced[2]).start)).toBeLessThan(1e-4)
+    expect(dist(segmentEndpoints(synced[2]).end, segmentEndpoints(synced[3]).start)).toBeLessThan(1e-4)
+  })
 
-    // Truck strictly preserves its horizontal invariant (start.y === end.y)
-    const truck = {
-      id: proto[2].id,
-      position: 'Truck' as const,
-      orientation: 'Lock' as const,
-      start: segmentEndpoints(proto[1]).end,
-      end: segmentEndpoints(proto[3]).start,
-      rawSubStroke: proto[2].rawSubStroke,
+  it('infers appended segment type from drag gesture, splits segments, and deletes cleanly', () => {
+    const linear = inferAppendSegment(line({ x: 0.2, y: 0.5 }, { x: 0.6, y: 0.52 }, 10), 'add-1')
+    expect(linear.position).toBe('Transition')
+    const vert = inferAppendSegment(line({ x: 0.5, y: 0.6 }, { x: 0.51, y: 0.2 }, 10), 'add-2')
+    expect(vert.position).toBe('Transition')
+
+    const split = splitCanonicalSegment(linear, { x: 0.4, y: 0.5 }, 'add-1b')
+    expect(split).not.toBeNull()
+    if (split) {
+      expect(dist(segmentEndpoints(split[0]).end, segmentEndpoints(split[1]).start)).toBeLessThan(1e-5)
     }
-    const syncedTruck = syncAdjacentJunctions([proto[0], proto[1], truck, tallerLamp], 3)
-    if (syncedTruck[2].position === 'Truck') {
-      expect(syncedTruck[2].start.y).toBeCloseTo(syncedTruck[2].end.y, 5)
-    }
+
+    const proto = getPrototypeById('paris-winter-street').canonical
+    const afterDelete = deleteCanonicalSegment(proto, 2)
+    expect(afterDelete).toHaveLength(3)
   })
 })

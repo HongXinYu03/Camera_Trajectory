@@ -1,12 +1,11 @@
 import { defaultOrientation, LEGAL_ORIENTATIONS, moveSegmentEndpoint, segmentEndpoints } from './canonical'
 import { clamp01, clampPoint, dist, pathLength, resample } from './smooth'
 import type {
-  CanonicalDolly,
   CanonicalFollow,
   CanonicalOrbit,
-  CanonicalPedestal,
   CanonicalSegment,
-  CanonicalTruck,
+  CanonicalSpiral,
+  CanonicalTransition,
   CanonicalWeave,
   IntentSegment,
   Point2D,
@@ -245,35 +244,33 @@ function matchCost(points: Point2D[], intent: IntentSegment): number {
   if (f.arc < 0.02) return 5
 
   switch (intent.position) {
-    case 'Truck': {
-      const horizPenalty = Math.abs(f.dy) / (Math.abs(f.dx) + 0.03)
-      return (1 - f.straightness) * 3.2 + horizPenalty * 1.4
-    }
-    case 'Pedestal': {
-      const vertPenalty = Math.abs(f.dx) / (Math.abs(f.dy) + 0.03)
-      return (1 - f.straightness) * 3.2 + vertPenalty * 1.4
-    }
-    case 'Dolly': {
+    case 'Transition': {
       let anchorCost = 0
       if (intent.targetAnchor) {
         const dStart = dist(f.start, intent.targetAnchor)
         const dEnd = dist(f.end, intent.targetAnchor)
-        anchorCost = Math.min(dStart, dEnd) * 1.2
+        anchorCost = Math.min(dStart, dEnd) * 0.9
       }
       return (1 - f.straightness) * 2.4 + anchorCost
     }
     case 'Orbit': {
-      const loopBonus = Math.max(0, 2.6 - Math.abs(f.signedTurn)) * 0.9
+      const loopBonus = Math.max(0, 2.4 - Math.abs(f.signedTurn)) * 0.9
       const compactPenalty = f.straightness * 2.2
       const anchorPenalty = intent.targetAnchor ? dist({ x: f.cx, y: f.cy }, intent.targetAnchor) * 4.5 : 0
       return loopBonus + compactPenalty + anchorPenalty
+    }
+    case 'Spiral': {
+      const loopBonus = Math.max(0, 3.0 - Math.abs(f.signedTurn)) * 0.9
+      const climbReward = Math.max(0, 0.1 - Math.abs(f.dy)) * 3.0
+      const anchorPenalty = intent.targetAnchor ? dist({ x: f.cx, y: f.cy }, intent.targetAnchor) * 4.5 : 0
+      return loopBonus + climbReward + f.straightness * 2.0 + anchorPenalty
     }
     case 'Weave': {
       const turnDiff = Math.abs(f.totalTurn - Math.abs(f.signedTurn))
       const sReward = Math.max(0, 1.5 - turnDiff) * 0.8
       return sReward + f.straightness * 1.1
     }
-    case 'Path Follow':
+    case 'Follow':
       return 0.65 + Math.max(0, f.totalTurn - 4.0) * 0.35
   }
 }
@@ -360,24 +357,11 @@ export function fitCanonicalSegment(
   }
 
   switch (intent.position) {
-    case 'Truck': {
-      const y = clamp01(safeStroke.reduce((sum, p) => sum + p.y, 0) / safeStroke.length)
-      const x1 = f.start.x
-      let x2 = f.end.x
-      if (Math.abs(x2 - x1) < 0.06) x2 = clamp01(x1 + (x1 < 0.5 ? 0.2 : -0.2))
-      return { ...base, position: 'Truck', start: { x: x1, y }, end: { x: x2, y } } as CanonicalTruck
+    case 'Transition': {
+      return { ...base, position: 'Transition', start: f.start, end: f.end } as CanonicalTransition
     }
-    case 'Pedestal': {
-      const x = clamp01(safeStroke.reduce((sum, p) => sum + p.x, 0) / safeStroke.length)
-      const y1 = f.start.y
-      let y2 = f.end.y
-      if (Math.abs(y2 - y1) < 0.06) y2 = clamp01(y1 + (y1 > 0.5 ? -0.2 : 0.2))
-      return { ...base, position: 'Pedestal', start: { x, y: y1 }, end: { x, y: y2 } } as CanonicalPedestal
-    }
-    case 'Dolly': {
-      return { ...base, position: 'Dolly', start: f.start, end: f.end } as CanonicalDolly
-    }
-    case 'Orbit': {
+    case 'Orbit':
+    case 'Spiral': {
       const center = intent.targetAnchor
         ? clampPoint({ x: f.cx * 0.45 + intent.targetAnchor.x * 0.55, y: f.cy * 0.45 + intent.targetAnchor.y * 0.55 })
         : clampPoint({ x: f.cx, y: f.cy })
@@ -386,12 +370,14 @@ export function fitCanonicalSegment(
       const ry = Math.min(rawRy, rx * 0.65)
       const startAngle = Math.atan2((f.start.y - center.y) / (ry || 0.05), (f.start.x - center.x) / (rx || 0.05))
       const rawTurns = Math.abs(f.signedTurn) / (Math.PI * 2)
-      const turns = Math.max(0.5, Math.min(3.5, Math.round(Math.max(0.75, rawTurns) * 4) / 4))
-      const rise = Math.max(0, Math.min(0.28, (f.start.y - f.end.y) * 0.65))
+      const turns = Math.max(0.5, Math.min(3.5, Math.round(Math.max(intent.position === 'Spiral' ? 1.5 : 0.75, rawTurns) * 4) / 4))
+      const rise = intent.position === 'Spiral'
+        ? Math.max(0.08, Math.min(0.28, Math.abs(f.start.y - f.end.y) * 0.75 || 0.14))
+        : 0
       const clockwise = f.signedTurn >= 0
       return {
         ...base,
-        position: 'Orbit',
+        position: intent.position,
         orientation: 'Aim',
         center,
         rx,
@@ -401,7 +387,7 @@ export function fitCanonicalSegment(
         rise,
         clockwise,
         targetAnchor: base.targetAnchor ?? { ...center },
-      } as CanonicalOrbit
+      } as CanonicalOrbit | CanonicalSpiral
     }
     case 'Weave': {
       const start = f.start
@@ -434,9 +420,9 @@ export function fitCanonicalSegment(
       })
       return { ...base, position: 'Weave', start, end, peaks: [p1, p2] } as CanonicalWeave
     }
-    case 'Path Follow': {
+    case 'Follow': {
       const anchors = snapFollowToImage(safeStroke, field)
-      return { ...base, position: 'Path Follow', anchors, guideRail: anchors, railRange: [0, 1], railOffset: 0 } as CanonicalFollow
+      return { ...base, position: 'Follow', anchors, guideRail: anchors, railRange: [0, 1], railOffset: 0 } as CanonicalFollow
     }
   }
 }
@@ -446,26 +432,23 @@ export async function regularizeStrokeToCanonical(
   intents: IntentSegment[],
   imageBlob?: Blob | null,
 ): Promise<CanonicalSegment[]> {
-  const needsImage = intents.some((i) => i.position === 'Path Follow')
+  const needsImage = intents.some((i) => i.position === 'Follow')
   const field = needsImage && imageBlob ? await extractImageField(imageBlob) : null
   const parts = partitionStrokeForIntents(stroke, intents)
   const canonical = intents.map((intent, idx) => fitCanonicalSegment(parts[idx] ?? stroke, intent, `seg-${idx + 1}`, field))
 
   // Smoothly stitch adjacent segment endpoints where appropriate
+  const isRadial = (p: PositionType) => p === 'Orbit' || p === 'Spiral'
   for (let i = 0; i < canonical.length - 1; i++) {
     const a = canonical[i]
     const b = canonical[i + 1]
     const endA = segmentEndpoints(a).end
     const startB = segmentEndpoints(b).start
-    if (a.position === 'Orbit' && b.position !== 'Orbit') {
+    if (isRadial(a.position) && !isRadial(b.position)) {
       canonical[i + 1] = moveSegmentEndpoint(b, 'start', endA)
-    } else if (b.position === 'Orbit' && a.position !== 'Orbit') {
-      const moved = moveSegmentEndpoint(a, 'end', startB)
-      canonical[i] =
-        i === 0 && moved.position === 'Truck'
-          ? { ...moved, start: { x: moved.start.x, y: moved.end.y } }
-          : moved
-    } else if (a.position !== 'Orbit' && b.position !== 'Orbit') {
+    } else if (isRadial(b.position) && !isRadial(a.position)) {
+      canonical[i] = moveSegmentEndpoint(a, 'end', startB)
+    } else if (!isRadial(a.position) && !isRadial(b.position)) {
       const mid = clampPoint({ x: (endA.x + startB.x) / 2, y: (endA.y + startB.y) / 2 })
       canonical[i] = moveSegmentEndpoint(a, 'end', mid)
       canonical[i + 1] = moveSegmentEndpoint(b, 'start', mid)
@@ -480,10 +463,10 @@ export async function convertCanonicalPosition(
   imageBlob?: Blob | null,
 ): Promise<CanonicalSegment> {
   if (seg.position === nextPosition) return seg
-  const field = nextPosition === 'Path Follow' && imageBlob ? await extractImageField(imageBlob) : null
+  const field = nextPosition === 'Follow' && imageBlob ? await extractImageField(imageBlob) : null
   const allowed = LEGAL_ORIENTATIONS[nextPosition]
   const nextOri = allowed.includes(seg.orientation) ? seg.orientation : defaultOrientation(nextPosition)
-  return fitCanonicalSegment(
+  const converted = fitCanonicalSegment(
     seg.rawSubStroke,
     {
       position: nextPosition,
@@ -494,4 +477,8 @@ export async function convertCanonicalPosition(
     seg.id,
     field,
   )
+  return {
+    ...converted,
+    proxyNodeId: nextPosition === 'Transition' ? null : (seg.proxyNodeId ?? null),
+  }
 }

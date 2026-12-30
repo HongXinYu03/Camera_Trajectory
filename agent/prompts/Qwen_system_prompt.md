@@ -56,7 +56,7 @@
 
 # Legal Combinations（合法组合）
 禁止合法组合以外的搭配：
-- `Orbit`：仅 `Aim`
+- `Orbit`：`Aim`、`Forward`
 - `Weave`：`Aim`、`Lock`、`Forward`
 - `Follow`：`Forward`、`Aim`
 - `Dolly`：`Aim`、`Lock`、`Forward`

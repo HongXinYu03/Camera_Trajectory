@@ -1,5 +1,6 @@
 import systemPrompt from '../../agent/prompts/Qwen_system_prompt.md?raw'
 import purePrompt from '../../agent/prompts/system_prompt_pureintent.md?raw'
+import { normalizePosition } from './canonical'
 import type { InferMode, MotionSegment, OrientationType, Point2D, PositionType } from './types'
 
 export const INFER_URL = 'http://175.178.152.10:5503/v1/infer'
@@ -19,14 +20,12 @@ export const MODEL_OPTIONS: ModelOption[] = [
   ...configuredApiModels.map((id) => ({ id, label: id })),
 ]
 
-const POSITIONS = new Set<PositionType>(['Dolly', 'Truck', 'Pedestal', 'Orbit', 'Path Follow', 'Weave'])
 const ALLOWED: Record<PositionType, OrientationType[]> = {
-  Orbit: ['Aim'],
-  Weave: ['Aim', 'Lock', 'Forward'],
-  'Path Follow': ['Forward', 'Aim', 'Lock'],
-  Dolly: ['Aim', 'Lock', 'Forward'],
-  Truck: ['Aim', 'Lock'],
-  Pedestal: ['Aim', 'Lock'],
+  Orbit: ['Aim', 'Forward'],
+  Spiral: ['Aim', 'Forward'],
+  Follow: ['Forward', 'Aim', 'Lock'],
+  Weave: ['Forward', 'Aim', 'Lock'],
+  Transition: ['Forward', 'Aim', 'Lock'],
 }
 
 export function readSegments(body: unknown, pointCount: number): MotionSegment[] {
@@ -50,12 +49,11 @@ export function readSegments(body: unknown, pointCount: number): MotionSegment[]
 function readSegment(item: unknown, index: number, pointCount: number): MotionSegment {
   if (!item || typeof item !== 'object') throw new Error(`Segment ${index + 1} is unreadable`)
   const row = item as Record<string, unknown>
-  const rawPosition = row.position === 'Follow' ? 'Path Follow' : row.position
+  const position = normalizePosition(row.position)
   const orientation = row.orientation
-  if (typeof rawPosition !== 'string' || !POSITIONS.has(rawPosition as PositionType)) {
+  if (!position) {
     throw new Error(`Segment ${index + 1} has an unknown position`)
   }
-  const position = rawPosition as PositionType
   const allowed = ALLOWED[position]
   if (typeof orientation !== 'string' || !allowed.includes(orientation as OrientationType)) {
     throw new Error(`Segment ${index + 1} has an illegal orientation`)

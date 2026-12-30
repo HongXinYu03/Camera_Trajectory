@@ -1,7 +1,7 @@
 import { orbitPointAt, sampleCanonicalSegment, segmentEndpoints } from '../../domain/canonical'
 import { renderComposite, type InferExchange } from '../../domain/infer'
 import { regularizeStrokeToCanonical } from '../../domain/regularize'
-import type { CanonicalOrbit, CanonicalSegment, Point2D } from '../../domain/types'
+import type { CanonicalOrbit, CanonicalSegment, CanonicalSpiral, Point2D } from '../../domain/types'
 
 /**
  * Feature flag for the detachable interactive prototype demo.
@@ -22,8 +22,8 @@ export interface PrototypeMatch {
 
 export const PROTOTYPE_OPTIONS: { id: PrototypeChoice; label: string }[] = [
   { id: 'auto', label: 'Auto Scene' },
-  { id: 'paris-winter-street', label: '巴黎街景 (4段)' },
-  { id: 'red-van-road', label: '乡村弯路 (3段)' },
+  { id: 'paris-winter-street', label: 'Paris Street (4 segs)' },
+  { id: 'red-van-road', label: 'Mountain Road (3 segs)' },
 ]
 
 function buildParisWinterCanonical(): CanonicalSegment[] {
@@ -31,13 +31,13 @@ function buildParisWinterCanonical(): CanonicalSegment[] {
     id: 'proto-paris-1',
     position: 'Orbit',
     orientation: 'Aim',
-    targetSubject: '小推车',
+    targetSubject: 'Cart',
     targetAnchor: { x: 0.185, y: 0.875 },
     center: { x: 0.185, y: 0.875 },
     rx: 0.082,
     ry: 0.028,
     startAngle: Math.PI,
-    turns: 1.25,
+    turns: 1.32,
     rise: 0,
     clockwise: false,
     descending: true,
@@ -46,7 +46,7 @@ function buildParisWinterCanonical(): CanonicalSegment[] {
   const j1 = orbitPointAt(seg1, 1)
   seg1.rawSubStroke = sampleCanonicalSegment(seg1)
 
-  // Strict stone curb edge (马路牙子) around the central snowy traffic island
+  // Strict stone curb edge around the central snowy traffic island
   const fullCurbRail: Point2D[] = [
     { x: 0.145, y: 0.836 },
     { x: 0.245, y: 0.855 },
@@ -60,23 +60,29 @@ function buildParisWinterCanonical(): CanonicalSegment[] {
   ]
   const seg2: CanonicalSegment = {
     id: 'proto-paris-2',
-    position: 'Path Follow',
+    position: 'Follow',
     orientation: 'Forward',
-    targetSubject: '马路边缘',
+    targetSubject: 'Curb Edge',
     anchors: fullCurbRail,
     guideRail: fullCurbRail,
-    railRange: [0.11, 0.77],
+    railRange: [0.12, 0.77],
     railOffset: 0.024,
     rawSubStroke: [],
   }
   seg2.rawSubStroke = sampleCanonicalSegment(seg2)
   const seg2Ends = segmentEndpoints(seg2)
-  // Align seg1 exit and seg3 start strictly to seg2's rail endpoints
-  seg1.center = {
-    x: seg1.center.x + (seg2Ends.start.x - j1.x),
-    y: seg1.center.y + (seg2Ends.start.y - j1.y),
-  }
-  seg1.targetAnchor = { ...seg1.center }
+  // Keep seg1.center strictly dead-center on the pushcart; solve exact rx & exitAngle so seg1.end === seg2.start
+  const aspect = 0.38
+  const dx = seg2Ends.start.x - seg1.center.x
+  const dy = seg2Ends.start.y - seg1.center.y
+  seg1.rx = Math.max(0.055, Math.hypot(dx, dy / aspect))
+  seg1.ry = seg1.rx * aspect
+  const exitAngle = Math.atan2(dy / seg1.ry, dx / seg1.rx)
+  let delta = -(exitAngle - seg1.startAngle)
+  while (delta <= 0) delta += Math.PI * 2
+  seg1.turns = 1 + delta / (Math.PI * 2)
+  seg1.rawSubStroke = sampleCanonicalSegment(seg1)
+  void j1
   const j2 = seg2Ends.end
 
   const lampCenter: Point2D = { x: 0.508, y: 0.72 }
@@ -87,22 +93,27 @@ function buildParisWinterCanonical(): CanonicalSegment[] {
     id: 'proto-paris-3',
     position: 'Weave',
     orientation: 'Forward',
-    targetSubject: '两棵树之间',
+    targetSubject: 'Trees',
     start: j2,
     end: j3,
     peaks: [
       { x: 0.705, y: 0.752 },
       { x: 0.615, y: 0.698 },
     ],
+    // Slender cylinders fitted strictly to the two right-side tree trunks (slightly thinner than trunks)
+    obstacles: [
+      { base: { x: 0.752, y: 0.768 }, rx: 0.0085, height: 0.21, side: -1 },
+      { base: { x: 0.676, y: 0.724 }, rx: 0.0075, height: 0.19, side: 1 },
+    ],
     rawSubStroke: [],
   }
   seg3.rawSubStroke = sampleCanonicalSegment(seg3)
 
-  const seg4: CanonicalOrbit = {
+  const seg4: CanonicalSpiral = {
     id: 'proto-paris-4',
-    position: 'Orbit',
+    position: 'Spiral',
     orientation: 'Aim',
-    targetSubject: '灯柱',
+    targetSubject: 'Lamppost',
     targetAnchor: { x: 0.508, y: 0.65 },
     center: lampCenter,
     rx: lampRx,
@@ -120,25 +131,27 @@ function buildParisWinterCanonical(): CanonicalSegment[] {
 
 function buildRedVanRoadCanonical(): CanonicalSegment[] {
   const fullRoadRail: Point2D[] = [
-    { x: 0.46, y: 0.93 },
-    { x: 0.37, y: 0.835 },
-    { x: 0.365, y: 0.755 },
-    { x: 0.328, y: 0.718 },
-    { x: 0.475, y: 0.668 },
-    { x: 0.605, y: 0.618 },
-    { x: 0.558, y: 0.578 },
-    { x: 0.582, y: 0.536 },
-    { x: 0.635, y: 0.525 },
+    { x: 0.48, y: 0.94 },
+    { x: 0.365, y: 0.84 },
+    { x: 0.352, y: 0.768 },
+    { x: 0.348, y: 0.718 },
+    { x: 0.455, y: 0.665 },
+    { x: 0.582, y: 0.625 },
+    { x: 0.542, y: 0.596 },
+    { x: 0.502, y: 0.58 },
+    { x: 0.555, y: 0.552 },
+    { x: 0.586, y: 0.536 },
+    { x: 0.635, y: 0.528 },
   ]
 
   const seg1: CanonicalSegment = {
     id: 'proto-van-1',
-    position: 'Path Follow',
+    position: 'Follow',
     orientation: 'Forward',
-    targetSubject: '蜿蜒小路',
+    targetSubject: 'Winding Road',
     anchors: fullRoadRail,
     guideRail: fullRoadRail,
-    railRange: [0.27, 0.92],
+    railRange: [0.24, 0.93],
     railOffset: 0,
     rawSubStroke: [],
   }
@@ -152,7 +165,7 @@ function buildRedVanRoadCanonical(): CanonicalSegment[] {
     id: 'proto-van-2',
     position: 'Orbit',
     orientation: 'Aim',
-    targetSubject: '烟囱农舍',
+    targetSubject: 'Cottage',
     targetAnchor: { x: 0.658, y: 0.525 },
     center: houseCenter,
     rx: houseRx,
@@ -168,9 +181,9 @@ function buildRedVanRoadCanonical(): CanonicalSegment[] {
 
   const seg3: CanonicalSegment = {
     id: 'proto-van-3',
-    position: 'Pedestal',
+    position: 'Transition',
     orientation: 'Lock',
-    targetSubject: '远山',
+    targetSubject: 'Mountain',
     start: j2,
     end: { x: j2.x, y: 0.355 },
     rawSubStroke: [],
@@ -184,33 +197,33 @@ export function getPrototypeById(id: PrototypeId): PrototypeMatch {
   if (id === 'paris-winter-street') {
     return {
       id: 'paris-winter-street',
-      title: '巴黎冬日街景（小推车 → 马路边缘 → 两棵树 → 灯柱）',
+      title: 'Paris Winter Street (Cart → Curb Edge → Trees → Lamppost)',
       canonical: buildParisWinterCanonical(),
       mockResponse: {
         mode: 'prototype-preset',
         scene: 'paris-winter-street',
-        strokeOverview: '左下方绕小推车环绕，紧接着沿马路边缘跟随，随后在两棵树之间穿梭，最后沿灯柱螺旋环绕上升。',
+        strokeOverview: 'Orbit around the cart, follow along the stone curb edge, weave between the two trees, and ascend in a helical orbit around the lamppost.',
         segments: [
-          { position: 'Orbit', orientation: 'Aim', targetSubject: '小推车', targetAnchor: { x: 0.185, y: 0.875 } },
-          { position: 'Follow', orientation: 'Forward', targetSubject: '马路边缘' },
-          { position: 'Weave', orientation: 'Forward', targetSubject: '两棵树之间' },
-          { position: 'Orbit', orientation: 'Aim', targetSubject: '灯柱', targetAnchor: { x: 0.508, y: 0.65 }, turns: 2.25 },
+          { position: 'Orbit', orientation: 'Aim', targetSubject: 'Cart', targetAnchor: { x: 0.185, y: 0.875 } },
+          { position: 'Follow', orientation: 'Forward', targetSubject: 'Curb Edge' },
+          { position: 'Weave', orientation: 'Forward', targetSubject: 'Trees' },
+          { position: 'Spiral', orientation: 'Aim', targetSubject: 'Lamppost', targetAnchor: { x: 0.508, y: 0.65 }, turns: 2.25 },
         ],
       },
     }
   }
   return {
     id: 'red-van-road',
-    title: '乡村弯路（弯路跟随 → 烟囱环绕 → 远山上升）',
+    title: 'Mountain Road (Winding Road → Cottage → Mountain)',
     canonical: buildRedVanRoadCanonical(),
     mockResponse: {
       mode: 'prototype-preset',
       scene: 'red-van-road',
-      strokeOverview: '从面包车前方沿蜿蜒白色小路跟随至农舍，绕烟囱农舍环绕后垂直上升至远山。',
+      strokeOverview: 'Follow along the winding mountain road to the cottage, orbit around the cottage, and pedestal upward toward the distant mountain.',
       segments: [
-        { position: 'Follow', orientation: 'Forward', targetSubject: '蜿蜒小路' },
-        { position: 'Orbit', orientation: 'Aim', targetSubject: '烟囱农舍', targetAnchor: { x: 0.658, y: 0.525 } },
-        { position: 'Pedestal', orientation: 'Lock', targetSubject: '远山' },
+        { position: 'Follow', orientation: 'Forward', targetSubject: 'Winding Road' },
+        { position: 'Orbit', orientation: 'Aim', targetSubject: 'Cottage', targetAnchor: { x: 0.658, y: 0.525 } },
+        { position: 'Transition', orientation: 'Lock', targetSubject: 'Mountain' },
       ],
     },
   }
@@ -308,7 +321,7 @@ export async function runPrototypeInfer(
     }
   }
 
-  const canonical = await regularizeStrokeToCanonical(stroke, [{ position: 'Path Follow', orientation: 'Forward' }], image)
+  const canonical = await regularizeStrokeToCanonical(stroke, [{ position: 'Follow', orientation: 'Forward' }], image)
   return {
     canonical,
     exchange: {

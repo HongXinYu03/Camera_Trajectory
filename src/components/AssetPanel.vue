@@ -67,8 +67,7 @@ function segmentPath(slide: SlideAsset, segment: MotionSegment) {
                   :d="path(segmentTransitionBridge(seg, slide.canonical[idx + 1])!)"
                   fill="none"
                   :stroke="POSITION_META[slide.canonical[idx + 1].position].color"
-                  stroke-width="0.011"
-                  stroke-dasharray="0.02 0.014"
+                  stroke-width="0.014"
                   stroke-linecap="round"
                 />
               </template>

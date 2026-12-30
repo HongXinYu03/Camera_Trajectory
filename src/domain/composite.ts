@@ -44,21 +44,25 @@ export async function compositePng(
     for (let i = 0; i < canonical.length - 1; i++) {
       const bridge = segmentTransitionBridge(canonical[i], canonical[i + 1])
       if (!bridge) continue
+      const p0 = bridge[0]
+      const pEnd = bridge[bridge.length - 1]
+      const grad = ctx.createLinearGradient(p0.x * bitmap.width, p0.y * bitmap.height, pEnd.x * bitmap.width, pEnd.y * bitmap.height)
+      grad.addColorStop(0, POSITION_META[canonical[i].position].color)
+      grad.addColorStop(1, POSITION_META[canonical[i + 1].position].color)
       ctx.setLineDash([])
       ctx.beginPath()
       trace(ctx, bridge, bitmap.width, bitmap.height)
-      ctx.lineWidth = baseWidth * 1.8
-      ctx.strokeStyle = 'rgba(255,255,255,0.82)'
+      ctx.lineWidth = baseWidth * 1.9
+      ctx.strokeStyle = 'rgba(255,255,255,0.84)'
       ctx.stroke()
-      ctx.setLineDash([baseWidth * 1.8, baseWidth * 1.1])
-      ctx.lineWidth = baseWidth * 0.9
-      ctx.strokeStyle = POSITION_META[canonical[i + 1].position].color
+      ctx.lineWidth = baseWidth * 1.05
+      ctx.strokeStyle = grad
       ctx.stroke()
     }
     ctx.setLineDash([])
     canonical.forEach((seg) => {
       const color = POSITION_META[seg.position].color
-      if (seg.position === 'Orbit') {
+      if (seg.position === 'Orbit' || seg.position === 'Spiral') {
         const split = sampleOrbitSplit(seg)
         for (const pts of split.back) {
           ctx.beginPath()

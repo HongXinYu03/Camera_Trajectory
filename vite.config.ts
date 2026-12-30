@@ -18,18 +18,34 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 5174,
       strictPort: true,
-      proxy: apiBase
-        ? {
-            '/api/vlm': {
-              target: apiBase,
-              changeOrigin: true,
-              timeout: 300_000,
-              proxyTimeout: 300_000,
-              rewrite: (path) => path.replace(/^\/api\/vlm/, ''),
-              headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
-            },
-          }
-        : undefined,
+      proxy: {
+        '/api/backend': {
+          target: 'http://127.0.0.1:8105',
+          changeOrigin: true,
+          timeout: 120_000,
+          proxyTimeout: 120_000,
+          rewrite: (path) => path.replace(/^\/api\/backend/, ''),
+        },
+        '/api/navigator': {
+          target: 'http://127.0.0.1:8105',
+          changeOrigin: true,
+          timeout: 120_000,
+          proxyTimeout: 120_000,
+          rewrite: (path) => path.replace(/^\/api\/navigator/, ''),
+        },
+        ...(apiBase
+          ? {
+              '/api/vlm': {
+                target: apiBase,
+                changeOrigin: true,
+                timeout: 300_000,
+                proxyTimeout: 300_000,
+                rewrite: (path) => path.replace(/^\/api\/vlm/, ''),
+                headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined,
+              },
+            }
+          : {}),
+      },
     },
   }
 })

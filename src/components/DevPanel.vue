@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Check, ChevronDown, Copy, PanelRight, RotateCw } from 'lucide-vue-next'
+import { Check, ChevronDown, Copy, PanelRight, RotateCw, Trash2 } from 'lucide-vue-next'
 import { POSITION_META, POSITION_ORDER, syncAdjacentJunctions } from '../domain/canonical'
 import { LOCAL_MODEL_ID, type InferExchange } from '../domain/infer'
 import type { CanonicalSegment, PositionType } from '../domain/types'
@@ -20,6 +20,7 @@ const emit = defineEmits<{
   toggle: []
   tab: [tab: RightPanelTab]
   selectSegment: [index: number]
+  deleteSegment: [index: number]
   changePosition: [payload: { index: number; position: PositionType }]
   updateCanonical: [segments: CanonicalSegment[]]
 }>()
@@ -65,7 +66,7 @@ function updateSelected(patcher: (seg: CanonicalSegment) => CanonicalSegment) {
 
 function setOrbitField(field: 'turns' | 'rise' | 'rx' | 'flatness' | 'clockwise', value: number | boolean) {
   updateSelected((seg) => {
-    if (seg.position !== 'Orbit') return seg
+    if (seg.position !== 'Orbit' && seg.position !== 'Spiral') return seg
     if (field === 'turns' && typeof value === 'number') return { ...seg, turns: value }
     if (field === 'rise' && typeof value === 'number') return { ...seg, rise: value }
     if (field === 'rx' && typeof value === 'number') {
@@ -82,7 +83,7 @@ function setOrbitField(field: 'turns' | 'rise' | 'rx' | 'flatness' | 'clockwise'
 
 function setFollowField(field: 'start' | 'end' | 'offset', value: number) {
   updateSelected((seg) => {
-    if (seg.position !== 'Path Follow') return seg
+    if (seg.position !== 'Follow') return seg
     const [t0, t1] = seg.railRange ?? [0, 1]
     if (field === 'start') return { ...seg, railRange: [Math.min(value, t1 - 0.05), t1] }
     if (field === 'end') return { ...seg, railRange: [t0, Math.max(value, t0 + 0.05)] }
@@ -188,23 +189,33 @@ const responseText = computed(() => {
         <section class="prop-section">
           <div class="prop-heading">Segments ({{ canonical.length }})</div>
           <div class="seg-list">
-            <button
+            <div
               v-for="(seg, index) in canonical"
               :key="seg.id"
-              type="button"
               class="seg-row"
               :class="{ active: selectedIndex === index }"
+              role="button"
+              tabindex="0"
               @click="emit('selectSegment', index)"
+              @keydown.enter="emit('selectSegment', index)"
             >
               <span class="seg-row-dot" :style="{ background: POSITION_META[seg.position].color }" />
               <span class="seg-row-idx">{{ index + 1 }}</span>
               <span class="seg-row-pos">{{ POSITION_META[seg.position].label }}</span>
               <span v-if="seg.targetSubject" class="seg-row-subj">{{ seg.targetSubject }}</span>
-              <span v-if="seg.position === 'Orbit'" class="seg-row-meta">{{ seg.turns.toFixed(2) }}×</span>
-              <span v-else-if="seg.position === 'Path Follow' && seg.railRange" class="seg-row-meta">
+              <span v-if="seg.position === 'Orbit' || seg.position === 'Spiral'" class="seg-row-meta">{{ seg.turns.toFixed(2) }}×</span>
+              <span v-else-if="seg.position === 'Follow' && seg.railRange" class="seg-row-meta">
                 {{ Math.round((seg.railRange[1] - seg.railRange[0]) * 100) }}%
               </span>
-            </button>
+              <button
+                type="button"
+                class="seg-row-del"
+                title="Delete segment"
+                @click.stop="emit('deleteSegment', index)"
+              >
+                <Trash2 :size="12" :stroke-width="1.6" />
+              </button>
+            </div>
           </div>
         </section>
 
@@ -236,12 +247,12 @@ const responseText = computed(() => {
             </div>
           </div>
 
-          <!-- Orbit Proxy Controls -->
-          <div v-if="selectedSegment.position === 'Orbit'" class="prop-group">
-            <div class="prop-label">Orbit Proxy</div>
+          <!-- Orbit / Spiral Proxy Controls -->
+          <div v-if="selectedSegment.position === 'Orbit' || selectedSegment.position === 'Spiral'" class="prop-group">
+            <div class="prop-label">{{ selectedSegment.position }} Proxy</div>
             <label class="prop-slider">
               <span class="prop-slider-head">
-                <span>Turns (松紧圈数)</span>
+                <span>Turns</span>
                 <span class="prop-val">{{ selectedSegment.turns.toFixed(2) }}×</span>
               </span>
               <input
@@ -255,7 +266,7 @@ const responseText = computed(() => {
             </label>
             <label class="prop-slider">
               <span class="prop-slider-head">
-                <span>Helix Height (螺旋高度)</span>
+                <span>Helix Height</span>
                 <span class="prop-val">{{ Math.round(selectedSegment.rise * 100) }}%</span>
               </span>
               <input
@@ -269,7 +280,7 @@ const responseText = computed(() => {
             </label>
             <label class="prop-slider">
               <span class="prop-slider-head">
-                <span>Radius (环绕半径)</span>
+                <span>Radius</span>
                 <span class="prop-val">{{ (selectedSegment.rx * 100).toFixed(1) }}%</span>
               </span>
               <input
@@ -283,7 +294,7 @@ const responseText = computed(() => {
             </label>
             <label class="prop-slider">
               <span class="prop-slider-head">
-                <span>Flatness (透视扁率)</span>
+                <span>Flatness</span>
                 <span class="prop-val">{{ (selectedSegment.ry / Math.max(0.01, selectedSegment.rx)).toFixed(2) }}</span>
               </span>
               <input
@@ -307,16 +318,16 @@ const responseText = computed(() => {
               </button>
             </div>
             <p class="prop-shortcut">
-              画布操作：拖顶调高度 · <code>Alt</code>+拖顶调松紧圈数 · 拖右调半径 · <code>Shift</code>+拖右调扁率
+              Canvas: Drag top for height · <code>Alt</code>+drag top for turns · Drag right for radius · <code>Shift</code>+drag right for flatness
             </p>
           </div>
 
           <!-- Follow Rail Proxy Controls -->
-          <div v-else-if="selectedSegment.position === 'Path Follow' && selectedSegment.guideRail?.length" class="prop-group">
+          <div v-else-if="selectedSegment.position === 'Follow' && selectedSegment.guideRail?.length" class="prop-group">
             <div class="prop-label">Follow Rail Proxy</div>
             <label class="prop-slider">
               <span class="prop-slider-head">
-                <span>Rail Start (沿轨起点)</span>
+                <span>Rail Start</span>
                 <span class="prop-val">{{ Math.round((selectedSegment.railRange?.[0] ?? 0) * 100) }}%</span>
               </span>
               <input
@@ -330,7 +341,7 @@ const responseText = computed(() => {
             </label>
             <label class="prop-slider">
               <span class="prop-slider-head">
-                <span>Rail End (沿轨终点)</span>
+                <span>Rail End</span>
                 <span class="prop-val">{{ Math.round((selectedSegment.railRange?.[1] ?? 1) * 100) }}%</span>
               </span>
               <input
@@ -344,7 +355,7 @@ const responseText = computed(() => {
             </label>
             <label class="prop-slider">
               <span class="prop-slider-head">
-                <span>Parallel Offset (平行偏移)</span>
+                <span>Parallel Offset</span>
                 <span class="prop-val">{{ ((selectedSegment.railOffset ?? 0) * 100).toFixed(1) }}%</span>
               </span>
               <input
@@ -357,14 +368,14 @@ const responseText = computed(() => {
               />
             </label>
             <p class="prop-shortcut">
-              画布操作：拖首尾手柄沿高亮轨调长度 · 拖中点沿轨滑动 · <code>Alt</code>+拖中点平行偏移
+              Canvas: Drag proxy ends to trim along rail · Drag mid to slide · <code>Alt</code>+drag mid for parallel offset
             </p>
           </div>
 
           <!-- Other types brief hint -->
           <div v-else class="prop-group">
             <p class="prop-shortcut">
-              画布操作：直接拖动该段白色手柄或交界点调整形状，按 <code>Alt</code> 可解锁自由倾角/对称幅度。
+              Canvas: Drag handles, obstacle pillars, or junctions directly. Hold <code>Alt</code> for free tilt or symmetric amplitude.
             </p>
           </div>
         </section>
